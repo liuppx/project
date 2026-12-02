@@ -8,7 +8,9 @@ use App\Models\User;
 use App\Module\Base;
 use App\Services\Wallet\IdentityCredentialVerifier;
 use App\Services\Wallet\IdentityPresentationVerifier;
+use Firebase\JWT\JWT;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use Request;
 use RuntimeException;
@@ -246,47 +248,103 @@ class PassportLoginFlowTest extends TestCase
         ]);
     }
 
-    public function test_identity_trust_bundle_is_loaded_from_configured_directory(): void
+    public function test_identity_credential_is_verified_with_node_discovery_jwks_and_status(): void
     {
-        $directory = storage_path('framework/testing/identity-trust-' . Str::uuid());
-        mkdir($directory, 0700, true);
-        $metadata = json_encode(['issuer' => 'did:web:node.test', 'jwks_uri' => 'https://node.test/.well-known/jwks.json'], JSON_UNESCAPED_SLASHES);
-        $jwks = json_encode(['keys' => [['kty' => 'OKP', 'crv' => 'Ed25519', 'alg' => 'EdDSA', 'kid' => 'test', 'x' => str_repeat('a', 43)]]], JSON_UNESCAPED_SLASHES);
-        $revokedHash = hash('sha256', 'revoked-test-credential');
-        $revocations = json_encode(['issuer' => 'did:web:node.test', 'generatedAt' => now()->toIso8601String(), 'credentialHashes' => [$revokedHash]], JSON_UNESCAPED_SLASHES);
-        file_put_contents("{$directory}/issuer-metadata.json", $metadata);
-        file_put_contents("{$directory}/jwks.json", $jwks);
-        file_put_contents("{$directory}/revocations.json", $revocations);
-        $manifest = json_encode([
-            'issuer' => 'did:web:node.test',
-            'fetchedAt' => now()->toIso8601String(),
-            'metadataSha256' => hash('sha256', $metadata),
-            'jwksSha256' => hash('sha256', $jwks),
-            'revocationsSha256' => hash('sha256', $revocations),
-        ]);
-        file_put_contents("{$directory}/manifest.json", $manifest);
+        config()->set('dootask.passport_node_url', 'https://node.test');
         $keypair = sodium_crypto_sign_keypair();
         $publicKey = sodium_crypto_sign_publickey($keypair);
         $secretKey = sodium_crypto_sign_secretkey($keypair);
-        file_put_contents("{$directory}/manifest.sig", sodium_crypto_sign_detached($manifest, $secretKey));
-        config()->set('dootask.identity_trust_dir', $directory);
-        config()->set('dootask.identity_trust_manifest_public_key', rtrim(strtr(base64_encode($publicKey), '+/', '-_'), '='));
-        config()->set('dootask.identity_trust_issuer_did', 'did:web:node.test');
-        $method = new \ReflectionMethod(IdentityCredentialVerifier::class, 'trustBundle');
-        $method->setAccessible(true);
+        $credentialId = 'credential-' . Str::uuid();
+        $did = 'did:yeying:wid_1234567890123456789012';
+        $token = JWT::encode([
+            'iss' => 'did:web:node.test',
+            'sub' => $did,
+            'jti' => $credentialId,
+            'iat' => time(),
+            'nbf' => time(),
+            'exp' => time() + 300,
+            'vc' => [
+                'type' => ['VerifiableCredential', 'EmailCredential'],
+                'credentialSubject' => ['id' => $did, 'email' => 'person@example.com'],
+            ],
+        ], rtrim(strtr(base64_encode($secretKey), '+/', '-_'), '='), 'EdDSA', 'node-key');
+        Http::fake([
+            'https://node.test/.well-known/openid-credential-issuer' => Http::response([
+                'issuer' => 'did:web:node.test',
+                'jwks_uri' => 'https://node.test/.well-known/jwks.json',
+                'credential_status_uri' => 'https://node.test/api/v1/public/identity/credentials/status',
+            ]),
+            'https://node.test/.well-known/jwks.json' => Http::response([
+                'keys' => [[
+                    'kty' => 'OKP',
+                    'crv' => 'Ed25519',
+                    'alg' => 'EdDSA',
+                    'use' => 'sig',
+                    'kid' => 'node-key',
+                    'x' => rtrim(strtr(base64_encode($publicKey), '+/', '-_'), '='),
+                ]],
+            ]),
+            'https://node.test/api/v1/public/identity/credentials/status' => Http::response([
+                'code' => 0,
+                'data' => [
+                    'issuer' => 'did:web:node.test',
+                    'checkedAt' => now()->toIso8601String(),
+                    'nextUpdateAt' => now()->addMinutes(5)->toIso8601String(),
+                    'statuses' => [$credentialId => 'active'],
+                ],
+            ]),
+        ]);
 
-        try {
-            $bundle = $method->invoke(new IdentityCredentialVerifier());
-            $this->assertSame('did:web:node.test', $bundle['issuer']);
-            $this->assertSame('test', $bundle['jwks']['keys'][0]['kid']);
-            $this->assertTrue($bundle['revoked'][$revokedHash]);
-            file_put_contents("{$directory}/manifest.sig", str_repeat("\0", SODIUM_CRYPTO_SIGN_BYTES));
-            $this->expectException(RuntimeException::class);
-            $method->invoke(new IdentityCredentialVerifier());
-        } finally {
-            foreach (glob("{$directory}/*") ?: [] as $file) unlink($file);
-            rmdir($directory);
-        }
+        $claims = (new IdentityCredentialVerifier())->verify($token, $did, 'EmailCredential');
+
+        $this->assertSame('person@example.com', $claims['vc']['credentialSubject']['email']);
+        Http::assertSentCount(3);
+        Http::assertSent(fn ($request) => $request->method() === 'POST'
+            && $request['credentials'] === [$credentialId]
+            && $request['issuer'] === 'did:web:node.test');
+    }
+
+    public function test_identity_credential_online_status_rejects_revoked_credentials(): void
+    {
+        config()->set('dootask.passport_node_url', 'https://node.test');
+        $keypair = sodium_crypto_sign_keypair();
+        $publicKey = sodium_crypto_sign_publickey($keypair);
+        $secretKey = sodium_crypto_sign_secretkey($keypair);
+        $credentialId = 'revoked-' . Str::uuid();
+        $did = 'did:yeying:wid_1234567890123456789012';
+        $token = JWT::encode([
+            'iss' => 'did:web:node.test',
+            'sub' => $did,
+            'jti' => $credentialId,
+            'iat' => time(),
+            'nbf' => time(),
+            'exp' => time() + 300,
+            'vc' => ['type' => ['VerifiableCredential', 'EmailCredential'], 'credentialSubject' => ['id' => $did]],
+        ], rtrim(strtr(base64_encode($secretKey), '+/', '-_'), '='), 'EdDSA', 'node-key');
+        Http::fake([
+            'https://node.test/.well-known/openid-credential-issuer' => Http::response([
+                'issuer' => 'did:web:node.test',
+                'jwks_uri' => 'https://node.test/.well-known/jwks.json',
+                'credential_status_uri' => 'https://node.test/api/v1/public/identity/credentials/status',
+            ]),
+            'https://node.test/.well-known/jwks.json' => Http::response(['keys' => [[
+                'kty' => 'OKP', 'crv' => 'Ed25519', 'alg' => 'EdDSA', 'use' => 'sig',
+                'kid' => 'node-key', 'x' => rtrim(strtr(base64_encode($publicKey), '+/', '-_'), '='),
+            ]]]),
+            'https://node.test/api/v1/public/identity/credentials/status' => Http::response([
+                'code' => 0,
+                'data' => [
+                    'issuer' => 'did:web:node.test',
+                    'checkedAt' => now()->toIso8601String(),
+                    'nextUpdateAt' => now()->addMinutes(5)->toIso8601String(),
+                    'statuses' => [$credentialId => 'revoked'],
+                ],
+            ]),
+        ]);
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('identity_credential_revoked');
+        (new IdentityCredentialVerifier())->verify($token, $did, 'EmailCredential');
     }
 
     public function test_wallet_identity_login_session_returns_issuer_endpoint(): void

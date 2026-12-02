@@ -45,10 +45,10 @@ YeYing 同时支持以下登录方式（在登录页可切换）：
 - 钱包登录和通行证登录均基于 Wallet Identity V1 协议，跨应用身份主键为 DID（格式为 `did:yeying:wid_*`）。
 - 钱包地址是可变的关联凭据，不是永久用户主键；一个钱包身份可关联多个 EVM 或非 EVM 地址。
 - 应用通过 `identity.basic`、`identity.wallet`、`identity.username`、`identity.email`、`identity.avatar` scope 按需请求用户身份信息；用户名、邮箱和头像只接受 issuer 签发的已验证凭证（JWT-VC），不信任前端提交值。
-- 钱包插件登录需要资料凭证时，Project 后端使用已配置的 issuer 公钥/JWKS 本地验证 presentation 和 JWT-VC。只有钱包发现本地邮箱、用户名或头像凭证过期或临近过期时，才通过 Node issuer endpoint 发起续签；续签失败或 Node 没有可续签的已验证事实时，才需要回钱包重新完成资料验证。Project 是否查询 Node credential status 由自身撤销策略决定。
+- 钱包插件登录需要资料凭证时，Project 后端验证 presentation 和 JWT-VC，并向 Node issuer 查询凭证状态。只有钱包发现本地邮箱、用户名或头像凭证过期或临近过期时，才通过 Node issuer endpoint 发起续签；续签失败或 Node 没有可续签的已验证事实时，才需要回钱包重新完成资料验证。
 - 通行证登录（无插件）使用 Wallet Identity authorization code + PKCE 兑换；Project 从 Node 返回的 DID、钱包地址和凭证完成本地登录。
 
-Project 配置 `IDENTITY_TRUST_DIR`（生产默认目录为 `/data/node`）、独立部署固定的 `IDENTITY_TRUST_MANIFEST_PUBLIC_KEY` 和 `IDENTITY_TRUST_ISSUER_DID`。定时任务从 Node 同步 `issuer-metadata.json`、`jwks.json`、`revocations.json`、`manifest.json` 与 `manifest.sig`；登录时校验 detached Ed25519 签名、issuer pin、文件摘要和撤销快照，不实时访问 Node。撤销传播延迟受同步间隔限制，默认超过 1 小时未同步时失败关闭。摘要只能检测文件不一致，真实性由独立固定的公钥保证。通行证登录另行使用 `IDENTITY_NODE_URL` 和应用授权配置。
+Project 使用 `IDENTITY_NODE_URL` 配置的固定 Node 服务地址发现 issuer metadata 和 JWKS，并在线查询凭证状态。Project 校验 issuer 必须与该 Node 地址对应的 `did:web` 一致，只接受同源的 JWKS 和状态接口。issuer/JWKS 缓存 5 分钟，Node 暂时不可用时最多使用 30 分钟内的 issuer/JWKS 缓存；凭证状态缓存 5 分钟，故障时最多使用 15 分钟内确认有效的状态，其他情况失败关闭。
 
 ## 邮箱密码登录步骤
 1. 填邮箱、密码
