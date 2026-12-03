@@ -318,13 +318,17 @@
                         </div>
                     </div>
                 </FormItem>
-                <FormItem v-if="addData.columns" :label="$L('任务列表')">
+                <FormItem prop="template_id" :label="$L('项目模板')">
+                    <Select v-model="addData.template_id" @on-change="selectChange" :placeholder="$L('请选择模板')">
+                        <Option v-for="item in columns" :value="item.id || ''" :key="item.id || 'blank'">{{ item.name }}</Option>
+                    </Select>
+                    <div v-if="selectedProjectTemplate.purpose" class="form-tip">{{$L(selectedProjectTemplate.purpose)}}</div>
+                </FormItem>
+                <FormItem prop="columns" :label="$L('任务列表')">
                     <TagInput v-model="addData.columns" :cut="[',', '，', ' ']"/>
                 </FormItem>
-                <FormItem v-else :label="$L('项目模板')">
-                    <Select :value="0" @on-change="selectChange" :placeholder="$L('请选择模板')">
-                        <Option v-for="(item, index) in columns" :value="index" :key="index">{{ item.name }}</Option>
-                    </Select>
+                <FormItem v-if="selectedProjectTemplate.archive_condition" :label="$L('项目归档条件')">
+                    {{$L(selectedProjectTemplate.archive_condition)}}
                 </FormItem>
                 <FormItem prop="flow" :label="$L('开启工作流')">
                     <RadioGroup v-model="addData.flow">
@@ -527,6 +531,7 @@ export default {
             addShow: false,
             addData: {
                 name: '',
+                template_id: '',
                 columns: '',
                 flow: 'open',
             },
@@ -839,10 +844,15 @@ export default {
         columns() {
             const array = $A.cloneJSON(this.columnTemplate);
             array.unshift({
+                id: '',
                 name: this.$L('空白模板'),
                 columns: [],
             })
             return array
+        },
+
+        selectedProjectTemplate() {
+            return this.columns.find(item => item.id === this.addData.template_id) || {};
         },
 
         /**
@@ -1445,10 +1455,9 @@ export default {
             });
         },
 
-        selectChange(index) {
-            this.$nextTick(() => {
-                this.$set(this.addData, 'columns', this.columns[index].columns.join(','));
-            })
+        selectChange(id) {
+            const template = this.columns.find(item => item.id === id);
+            this.$set(this.addData, 'columns', (template?.columns || []).join(','));
         },
 
         shortcutEvent(e) {

@@ -24,6 +24,9 @@ class DocApiMap extends Command
         $sections = [];
         foreach ($controllers as $prefix => $class) {
             $rows = $this->collectMethods($prefix, $class);
+            if ($prefix === 'project') {
+                $rows = array_merge($rows, $this->collectExplicitProjectRoutes());
+            }
             $total += count($rows);
             $sections[] = $this->renderSection($prefix, $class, $rows);
         }
@@ -84,6 +87,51 @@ class DocApiMap extends Command
     }
 
     /**
+     * 收集使用专用控制器的显式项目路由。
+     * @return array
+     */
+    private function collectExplicitProjectRoutes(): array
+    {
+        $rows = [];
+        foreach (Route::getRoutes() as $route) {
+            $uri = $route->uri();
+            if (!preg_match('/^api\/project\/(?:templates\/\{method}|gates\/(?:lists|save|decide))$/', $uri)) {
+                continue;
+            }
+            $action = $route->getAction('controller');
+            $class = $action ? explode('@', $action)[0] : '';
+            if (!$class || !class_exists($class)) {
+                continue;
+            }
+            $reflection = new ReflectionClass($class);
+            $methodNames = $uri === 'api/project/templates/{method}'
+                ? array_map(fn (ReflectionMethod $method) => $method->getName(), array_filter(
+                    $reflection->getMethods(ReflectionMethod::IS_PUBLIC),
+                    fn (ReflectionMethod $method) => $method->getDeclaringClass()->getName() === $class
+                        && !$method->isStatic()
+                        && !str_starts_with($method->getName(), '__')
+                ))
+                : [(string) ($route->defaults['method'] ?? basename($uri))];
+
+            foreach ($methodNames as $methodName) {
+                if (!$reflection->hasMethod($methodName)) {
+                    continue;
+                }
+                $method = $reflection->getMethod($methodName);
+                [$http, $title] = $this->parseApiDoc($method);
+                $http = $http === 'any' ? strtolower($route->methods()[0]) : $http;
+                $rows[] = [
+                    'url' => str_replace('{method}', $methodName, $uri),
+                    'method' => $methodName . '()',
+                    'http' => $http,
+                    'title' => $title,
+                ];
+            }
+        }
+        return $rows;
+    }
+
+    /**
      * 解析方法 docblock 中的 @api 注释行
      * 格式如：@api {get} api/project/lists 获取项目列表
      * @return array [HTTP 方法, 标题]，无 @api 注释时为 ['any', '']
@@ -128,6 +176,9 @@ class DocApiMap extends Command
     private function renderSection(string $prefix, string $class, array $rows): string
     {
         $short = class_basename($class);
+        if ($prefix === 'project') {
+            $short .= ' 与项目辅助控制器';
+        }
         $lines = [
             "## {$prefix}（{$short}）",
             '',

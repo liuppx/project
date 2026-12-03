@@ -16,10 +16,30 @@
                 </Col>
                 <Col span="16">
                     <TagInput v-model="item.columns"/>
+                    <Button type="text" @click="editingTemplate = item">{{$L('配置交付模板')}}</Button>
                 </Col>
             </Row>
             <Button type="default" icon="md-add" @click="addDatum">{{$L('添加模板')}}</Button>
         </Form>
+        <Modal :value="!!editingTemplate" :title="$L('配置交付模板')" footer-hide @on-visible-change="onEditorVisible">
+            <Form v-if="editingTemplate" label-position="top" @submit.native.prevent>
+                <FormItem :label="$L('项目用途')">
+                    <Input v-model="editingTemplate.purpose" type="textarea" :maxlength="255"/>
+                </FormItem>
+                <FormItem :label="$L('项目归档条件')">
+                    <Input v-model="editingTemplate.archive_condition" type="textarea" :maxlength="1000"/>
+                </FormItem>
+                <FormItem :label="$L('工作流')">
+                    <Select v-model="editingTemplate.workflow">
+                        <Option value="delivery">{{$L('小团队交付流程')}}</Option>
+                        <Option value="review">{{$L('包含方案评审的交付流程')}}</Option>
+                    </Select>
+                </FormItem>
+                <FormItem :label="$L('默认任务描述')">
+                    <Input v-model="editingTemplate.task_content" type="textarea" :rows="10" :maxlength="20000"/>
+                </FormItem>
+            </Form>
+        </Modal>
         <div class="setting-footer">
             <Button :loading="loadIng > 0" type="primary" @click="submitForm">{{$L('提交')}}</Button>
             <Button :loading="loadIng > 0" @click="resetForm">{{$L('重置')}}</Button>
@@ -35,12 +55,17 @@ export default {
     data() {
         return {
             loadIng: 0,
+            editingTemplate: null,
 
             formDatum: [],
 
             nullDatum: {
                 'name': '',
                 'columns': '',
+                'purpose': '',
+                'archive_condition': '',
+                'workflow': 'delivery',
+                'task_content': '',
             }
         }
     },
@@ -79,7 +104,11 @@ export default {
         },
 
         addDatum() {
-            this.formDatum.push($A.cloneJSON(this.nullDatum));
+            this.formDatum.push({...$A.cloneJSON(this.nullDatum), id: `custom-${Date.now()}-${$A.randNum(1000, 9999)}`});
+        },
+
+        onEditorVisible(visible) {
+            if (!visible) this.editingTemplate = null;
         },
 
         delDatum(key) {

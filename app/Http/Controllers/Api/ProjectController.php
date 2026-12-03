@@ -282,6 +282,7 @@ class ProjectController extends AbstractController
      * @apiParam {String} [desc]        项目介绍
      * @apiParam {String} [columns]     列表，格式：列表名称1,列表名称2
      * @apiParam {String} [flow]        开启流程
+     * @apiParam {String} [template_id] 项目模板 ID，选择完整模板时使用
      * - open: 开启
      * - close: 关闭（默认）
      * @apiParam {Number} [personal]    个人项目，注册成功时创建（仅支持创建一个个人项目）
@@ -3255,16 +3256,9 @@ class ProjectController extends AbstractController
                 return Base::retError('流程不存在或已被删除');
             }
             return AbstractModel::transaction(function() use ($rawData, $task, $newFlowItem) {
-                $currentFlowItem = $task->flow_item_id ? ProjectFlowItem::find($task->flow_item_id) : null;
-                //
-                $task->flow_item_id = $newFlowItem->id;
-                $task->flow_item_name = $newFlowItem->name;
-                $task->addLog("重置{任务}状态", [
-                    'change' => [$currentFlowItem?->name, $newFlowItem->name]
-                ]);
-                //
                 $updateMarking = [];
-                $data = array_intersect_key($rawData, array_flip(['complete_at', 'owner', 'assist']));
+                $data = array_intersect_key($rawData, array_flip(['owner', 'assist']));
+                $data['flow_item_id'] = $newFlowItem->id;
                 $task->updateTask($data, $updateMarking);
                 //
                 $data = ProjectTask::oneTask($task->id)->toArray();

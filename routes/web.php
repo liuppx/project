@@ -13,6 +13,8 @@ use App\Http\Controllers\Api\SystemController;
 use App\Http\Controllers\Api\LicenseController;
 use App\Http\Controllers\Api\AssistantController;
 use App\Http\Controllers\Api\ProjectController;
+use App\Http\Controllers\Api\ProjectTemplateController;
+use App\Http\Controllers\Api\TaskDeliveryGateController;
 use App\Http\Controllers\Api\ComplaintController;
 use App\Http\Controllers\Api\SearchController;
 use App\Http\Controllers\Api\AppsController;
@@ -49,6 +51,10 @@ Route::prefix('api')->middleware(['webapi'])->group(function () {
     Route::any('users/{method}',                        UsersController::class);
     Route::any('users/{method}/{action}',               UsersController::class);
     // 项目
+    Route::get('project/templates/{method}', ProjectTemplateController::class);
+    Route::get('project/gates/lists', TaskDeliveryGateController::class)->defaults('method', 'lists');
+    Route::post('project/gates/save', TaskDeliveryGateController::class)->defaults('method', 'save');
+    Route::post('project/gates/decide', TaskDeliveryGateController::class)->defaults('method', 'decide');
     Route::any('project/{method}',                      ProjectController::class);
     Route::any('project/{method}/{action}',             ProjectController::class);
     // 系统

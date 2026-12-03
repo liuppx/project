@@ -17,9 +17,9 @@ prerequisites:
   - 站点设置 project_add_permission 命中你的角色（详见 [[project.permission-to-create.faq]]）
 negative:
   - 个人项目（personal=1）每个用户只能有 1 个
-  - 项目名称必填，≤100 字符
+  - 项目名称必填，2-32 字符
   - 创建时启用工作流后无法再回退到「无工作流」模式
-last_verified: v1.7.90
+last_verified: v0.0.2
 ---
 
 # 创建项目
@@ -30,15 +30,16 @@ last_verified: v1.7.90
 - 移动端：项目 Tab → 右上角「+」
 
 ## 操作步骤
-1. 输入项目名称（必填，≤100 字符），可加 emoji 当图标
+1. 输入项目名称（必填，2-32 字符），可加 emoji 当图标
 2. 可选填项目描述
-3. 选「项目模板」（系统预置的默认列模板，如开发 / 简单看板）
+3. 选「项目模板」，可使用旧的自定义列模板或「持续维护」「阶段交付」完整模板
 4. 选是否启用工作流（[[project.flow.concept.default]]）
 5. 点「创建」，服务端生成 Project + ProjectColumn + WebSocketDialog 群聊
 
 ## 默认结构
 - 默认创建你为「项目负责人」（owner=1）
-- 默认 3-5 列（按选中的模板，可后续 [[project.column.howto.add]] 增删）
+- 完整模板会初始化看板列、默认任务描述模板及项目用途和归档条件快照；选择开启工作流时同时初始化默认工作流。项目介绍可继续补充实际目标
+- 列可后续 [[project.column.howto.add]] 增删
 - 自动建项目群聊（[[project.dialog.concept]]），把你拉进群
 - ProjectLog 记一条「X 创建了项目 Y」
 

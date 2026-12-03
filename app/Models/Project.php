@@ -4,6 +4,8 @@ namespace App\Models;
 
 use App\Exceptions\ApiException;
 use App\Module\Base;
+use App\Module\ProjectTemplate;
+use App\Module\ProjectWorkflow;
 use App\Services\RequestContext;
 use App\Tasks\PushTask;
 use Arr;
@@ -19,6 +21,7 @@ use Request;
  * @property int $id
  * @property string|null $name 名称
  * @property string|null $desc 描述、备注
+ * @property array|null $template_config 创建项目时采用的模板快照
  * @property int|null $userid 创建人
  * @property int|null $personal 是否个人项目
  * @property string|null $archive_method 自动归档方式
@@ -77,6 +80,10 @@ use Request;
  */
 class Project extends AbstractModel
 {
+    protected $casts = [
+        'template_config' => 'array',
+    ];
+
     use SoftDeletes;
 
     protected $hidden = [
@@ -528,6 +535,13 @@ class Project extends AbstractModel
                 $usertype = trim($item['usertype']);
                 $userlimit = intval($item['userlimit']);
                 $columnid = intval($item['columnid']);
+                $gateRole = $item['gate_role'] ?? ProjectFlowItem::whereProjectId($this->id)->whereId($id)->value('gate_role');
+                if (!in_array($gateRole, [null, '', 'review', 'blocked', 'cancelled'], true)
+                    || (in_array($gateRole, ['review', 'blocked'], true) && $item['status'] !== 'progress')
+                    || ($gateRole === 'cancelled' && $item['status'] !== 'end')
+                    || !in_array($item['status'], ['start', 'progress', 'test', 'end'], true)) {
+                    throw new ApiException('状态类型与关卡语义不一致');
+                }
                 if ($usertype == 'replace' && empty($userids)) {
                     throw new ApiException("状态[{$name}]设置错误，设置流转模式时必须填写状态负责人");
                 }
@@ -557,6 +571,7 @@ class Project extends AbstractModel
                     'usertype' => trim($item['usertype']),
                     'userlimit' => $userlimit,
                     'columnid' => $columnid,
+                    'gate_role' => $gateRole,
                 ], [], $isInsert);
                 if ($flow) {
                     $ids[] = $flow->id;
@@ -658,6 +673,7 @@ class Project extends AbstractModel
      */
     public static function createProject($params, $userid)
     {
+        $params = ProjectTemplate::prepare($params);
         $name = trim(Arr::get($params, 'name', ''));
         $desc = trim(Arr::get($params, 'desc', ''));
         $flow = trim(Arr::get($params, 'flow', 'close'));
@@ -708,7 +724,7 @@ class Project extends AbstractModel
             }
             $project->personal = 1;
         }
-        AbstractModel::transaction(function() use ($flow, $insertColumns, $project) {
+        AbstractModel::transaction(function() use ($flow, $insertColumns, $project, $params) {
             $project->save();
             ProjectUser::createInstance([
                 'project_id' => $project->id,
@@ -727,7 +743,10 @@ class Project extends AbstractModel
             $project->save();
             //
             if ($flow == 'open') {
-                $project->addFlow(Base::json2array('[{"id":-10,"name":"待处理","status":"start","turns":[-10,-11,-12,-13,-14],"userids":[],"usertype":"add","userlimit":0,"columnid":0},{"id":-11,"name":"进行中","status":"progress","turns":[-10,-11,-12,-13,-14],"userids":[],"usertype":"add","userlimit":0,"columnid":0},{"id":-12,"name":"待测试","status":"test","turns":[-10,-11,-12,-13,-14],"userids":[],"usertype":"add","userlimit":0,"columnid":0},{"id":-13,"name":"已完成","status":"end","turns":[-10,-11,-12,-13,-14],"userids":[],"usertype":"add","userlimit":0,"columnid":0},{"id":-14,"name":"已取消","status":"end","color":"#999999","turns":[-10,-11,-12,-13,-14],"userids":[],"usertype":"add","userlimit":0,"columnid":0}]'));
+                $project->addFlow(ProjectWorkflow::defaults($params['_template']['workflow'] ?? 'delivery'));
+            }
+            if (isset($params['_template'])) {
+                ProjectTemplate::initialize($project, $params['_template']);
             }
         });
         //

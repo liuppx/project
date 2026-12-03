@@ -10,6 +10,7 @@ use App\Module\Base;
  * @property int $id
  * @property int|null $project_id 项目ID
  * @property int|null $flow_id 流程ID
+ * @property string|null $gate_role 关卡语义
  * @property string|null $name 名称
  * @property string|null $status 状态
  * @property string|null $color 自定义颜色

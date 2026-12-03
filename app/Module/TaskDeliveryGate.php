@@ -1,0 +1,116 @@
+<?php
+
+namespace App\Module;
+
+use App\Exceptions\ApiException;
+use App\Models\AbstractModel;
+use App\Models\ProjectFlowItem;
+use App\Models\ProjectTask;
+use App\Models\ProjectUser;
+
+class TaskDeliveryGate
+{
+    public const KINDS = ['solution' => '方案评审', 'deployment' => '部署确认', 'acceptance' => '最终验收'];
+
+    public static function configure(ProjectTask $task, int $userid, string $kind, int $reviewer, int $revision): array
+    {
+        return AbstractModel::transaction(function () use ($task, $userid, $kind, $reviewer, $revision) {
+            $locked = ProjectTask::whereId($task->id)->lockForUpdate()->firstOrFail();
+            if ($locked->complete_at || $locked->archived_at) {
+                throw new ApiException('请先重新打开任务再配置关卡');
+            }
+            if (!$locked->useridInTheProject($userid)
+                || ($locked->useridInTheProject($userid) !== 2 && $locked->useridInTheTask($userid) !== 2)) {
+                throw new ApiException('仅限项目或任务负责人操作');
+            }
+            if (!array_key_exists($kind, self::KINDS)
+                || !ProjectUser::whereProjectId($locked->project_id)->whereUserid($reviewer)->exists()) {
+                throw new ApiException('请指定项目内的关卡确认人');
+            }
+            $gates = $locked->delivery_gates ?: [];
+            if (($gates[$kind]['revision'] ?? 0) !== $revision) {
+                throw new ApiException('关卡已更新，请刷新后重试');
+            }
+            $gates[$kind] = [
+                'reviewer_id' => $reviewer,
+                'revision' => $revision + 1,
+                'status' => 'pending',
+                'evidence' => '',
+                'decided_by' => null,
+                'decided_at' => null,
+            ];
+            $locked->delivery_gates = $gates;
+            $locked->save();
+            $locked->addLog('配置任务确认关卡', ['gate_kind' => $kind, 'gate' => $gates[$kind]], $userid);
+            return $gates;
+        });
+    }
+
+    public static function decide(ProjectTask $task, int $userid, string $kind, int $revision, string $status, string $evidence): array
+    {
+        return AbstractModel::transaction(function () use ($task, $userid, $kind, $revision, $status, $evidence) {
+            $locked = ProjectTask::whereId($task->id)->lockForUpdate()->firstOrFail();
+            $gates = $locked->delivery_gates ?: [];
+            $gate = $gates[$kind] ?? null;
+            if (!$gate || $gate['revision'] !== $revision) {
+                throw new ApiException('关卡已更新，请刷新后重试');
+            }
+            if ($locked->complete_at || $locked->archived_at || $gate['status'] !== 'pending') {
+                throw new ApiException('任务状态或关卡状态已更新，请刷新后重试');
+            }
+            if (!$locked->useridInTheProject($userid)
+                || ($gate['reviewer_id'] !== $userid && $locked->useridInTheProject($userid) !== 2)) {
+                throw new ApiException('仅限关卡确认人或项目负责人操作');
+            }
+            $evidence = trim($evidence);
+            if (!in_array($status, ['approved', 'rejected'], true) || $evidence === '' || mb_strlen($evidence) > 10000) {
+                throw new ApiException('请填写关卡结论和证据');
+            }
+            $gates[$kind] = array_merge($gate, [
+                'revision' => $revision + 1,
+                'status' => $status,
+                'evidence' => $evidence,
+                'decided_by' => $userid,
+                'decided_at' => now()->toDateTimeString(),
+            ]);
+            $locked->delivery_gates = $gates;
+            $locked->save();
+            $locked->addLog('记录任务关卡结论', ['gate_kind' => $kind, 'gate' => $gates[$kind]], $userid);
+            return $gates;
+        });
+    }
+
+    public static function assertReady(ProjectTask $task, ?ProjectFlowItem $target = null): void
+    {
+        $gates = $task->delivery_gates ?: [];
+        if (in_array($target?->gate_role, ['cancelled', 'blocked', 'review'], true)
+            || (!$target?->gate_role && $target?->name === '已取消') || $target?->status === 'start') {
+            return;
+        }
+        $required = $target && $target->status !== 'end' ? ['solution'] : array_keys(self::KINDS);
+        foreach ($required as $kind) {
+            if (isset($gates[$kind]) && $gates[$kind]['status'] !== 'approved') {
+                throw new ApiException('请先通过任务确认关卡', ['gate_kind' => $kind, 'gate_name' => self::KINDS[$kind]]);
+            }
+        }
+    }
+
+    public static function invalidate(ProjectTask $task, array $kinds): void
+    {
+        $gates = $task->delivery_gates ?: [];
+        foreach ($kinds as $kind) {
+            if (isset($gates[$kind]) && $gates[$kind]['status'] === 'approved') {
+                $previous = $gates[$kind];
+                $gates[$kind] = array_merge($previous, [
+                    'revision' => $previous['revision'] + 1,
+                    'status' => 'pending',
+                    'evidence' => '',
+                    'decided_by' => null,
+                    'decided_at' => null,
+                ]);
+                $task->addLog('任务变更后重新确认关卡', ['gate_kind' => $kind, 'previous' => $previous]);
+            }
+        }
+        $task->delivery_gates = $gates ?: null;
+    }
+}

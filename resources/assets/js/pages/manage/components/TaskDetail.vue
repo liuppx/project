@@ -166,6 +166,7 @@
                     :readonly="isDepartmentReadonly"
                     @on-history="onHistory"
                     @on-blur="updateBlur('content', $event)"/>
+                <TaskDeliveryGates :task="taskDetail" :readonly="isDepartmentReadonly || !!taskDetail.archived_at" @on-update="getLogLists"/>
                 <Form class="items" label-position="left" label-width="auto" @submit.native.prevent>
                     <FormItem v-if="getTag.length > 0 || tagForce">
                         <div class="item-label" slot="label">
@@ -578,12 +579,14 @@ import TEditorTask from "../../../components/TEditorTask.vue";
 import ResizeLine from "../../../components/ResizeLine.vue";
 import TaskContentHistory from "./TaskContentHistory.vue";
 import TaskTagAdd from "./ProjectTaskTag/add.vue";
+import TaskDeliveryGates from "./TaskDeliveryGates.vue";
 import emitter from "../../../store/events";
 import resizeObserver from "../../../directives/resize-observer";
 
 export default {
     name: "TaskDetail",
     components: {
+        TaskDeliveryGates,
         ResizeLine,
         TaskTagAdd,
         TaskContentHistory,

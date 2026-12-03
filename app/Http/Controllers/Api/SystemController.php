@@ -801,7 +801,7 @@ class SystemController extends AbstractController
      * @apiParam {String} type
      * - get: 获取（默认）
      * - save: 保存（限管理员）
-     * @apiParam {Array} list   优先级数据，格式：[{name,columns}]
+     * @apiParam {Array} list   项目模板数组，支持 id、name、columns、purpose、archive_condition、workflow、task_content
      *
      * @apiSuccess {Number} ret     返回状态码（1正确、0错误）
      * @apiSuccess {String} msg     返回信息（错误描述）
@@ -813,26 +813,16 @@ class SystemController extends AbstractController
         if ($type == 'save') {
             User::auth('admin');
             $list = Request::input('list');
-            $array = [];
-            if (empty($list) || !is_array($list)) {
+            if (!is_array($list)) {
                 return Base::retError('参数错误');
             }
-            foreach ($list AS $item) {
-                if (empty($item['name']) || empty($item['columns'])) {
-                    continue;
-                }
-                $array[] = [
-                    'name' => $item['name'],
-                    'columns' => array_values(array_filter(array_unique(explode(",", $item['columns']))))
-                ];
-            }
-            if (empty($array)) {
+            $templates = \App\Module\ProjectTemplate::normalize($list, \App\Module\ProjectTemplate::catalog());
+            if (empty($templates)) {
                 return Base::retError('参数为空');
             }
-            $setting = Base::setting('columnTemplate', $array);
-        } else {
-            $setting = Base::setting('columnTemplate');
+            Base::setting('columnTemplate', $templates);
         }
+        $setting = \App\Module\ProjectTemplate::catalog();
         //
         return Base::retSuccess($type == 'save' ? '保存成功' : 'success', $setting);
     }

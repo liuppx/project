@@ -3,6 +3,8 @@
 namespace App\Models;
 
 use App\Module\Timer;
+use App\Module\ProjectWorkflow;
+use App\Module\TaskDeliveryGate;
 use DB;
 use Arr;
 use Request;
@@ -20,6 +22,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
  * @property int $id
  * @property int|null $parent_id 父级任务ID
  * @property int|null $project_id 项目ID
+ * @property array|null $delivery_gates 任务确认关卡
  * @property int|null $column_id 列表ID
  * @property int|null $dialog_id 聊天会话ID
  * @property int|null $flow_item_id 工作流状态ID
@@ -110,6 +113,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
  */
 class ProjectTask extends AbstractModel
 {
+    protected $casts = ['delivery_gates' => 'array'];
     use SoftDeletes;
 
     protected $appends = [
@@ -689,8 +693,43 @@ class ProjectTask extends AbstractModel
     {
         //
         AbstractModel::transaction(function () use ($data, &$updateMarking) {
+            // 与关卡决策共用任务行锁，读取最新关卡结果后再检查流转。
+            $locked = self::whereId($this->id)->lockForUpdate()->first();
+            if ($locked) {
+                $stateChanged = $locked->flow_item_id != $this->flow_item_id
+                    || $locked->complete_at != $this->complete_at;
+                $this->delivery_gates = $locked->delivery_gates;
+                $this->complete_at = $locked->complete_at;
+                $this->archived_at = $locked->archived_at;
+                if ((Arr::exists($data, 'flow_item_id') || Arr::exists($data, 'complete_at'))
+                    && $stateChanged) {
+                    throw new ApiException('任务状态已更新，请刷新后重试');
+                }
+            }
+            $contentChanged = Arr::exists($data, 'content')
+                && $this->content?->getContentInfo()['content'] !== $data['content'];
+            $nameChanged = Arr::exists($data, 'name') && $this->name !== $data['name'];
+            if ($contentChanged || $nameChanged) {
+                if ($this->complete_at && $this->delivery_gates) {
+                    throw new ApiException('请先重新打开任务再修改已验收内容');
+                }
+                $kinds = $nameChanged ? array_keys(TaskDeliveryGate::KINDS) : ['deployment', 'acceptance'];
+                TaskDeliveryGate::invalidate($this, $kinds);
+            }
             // 主任务
             $mainTask = $this->parent_id > 0 ? self::find($this->parent_id) : null;
+            // 直接完成和重新打开也经过普通流转入口，复用权限、负责人和列表联动。
+            $completionFlow = null;
+            if (Arr::exists($data, 'complete_at') && !Arr::exists($data, 'flow_item_id')) {
+                $isComplete = Timer::isDate($data['complete_at']);
+                $completionFlow = $this->resolveCompletionFlowItem($isComplete ? 'end' : 'start', $isComplete ? -4005 : -4006);
+                if ($completionFlow) {
+                    ProjectWorkflow::assertTransition($this, $completionFlow, User::userid());
+                    if ($completionFlow->id != $this->flow_item_id) {
+                        $data['flow_item_id'] = $completionFlow->id;
+                    }
+                }
+            }
             // 工作流
             if (Arr::exists($data, 'flow_item_id')) {
                 if ($this->flow_item_id == $data['flow_item_id']) {
@@ -700,25 +739,15 @@ class ProjectTask extends AbstractModel
                     'flow_item_id' => $this->flow_item_id,
                     'flow_item_name' => $this->flow_item_name,
                 ];
-                $currentFlowItem = null;
+                $currentFlowItem = ProjectFlowItem::whereProjectId($this->project_id)->find($this->flow_item_id);
                 $newFlowItem = ProjectFlowItem::whereProjectId($this->project_id)->find(intval($data['flow_item_id']));
                 if (empty($newFlowItem) || empty($newFlowItem->projectFlow)) {
                     throw new ApiException('任务状态不存在');
                 }
-                if ($this->flow_item_id) {
-                    // 判断符合流转
-                    $currentFlowItem = ProjectFlowItem::find($this->flow_item_id);
-                    if ($currentFlowItem) {
-                        if (!in_array($newFlowItem->id, $currentFlowItem->turns)) {
-                            throw new ApiException("当前状态[{$currentFlowItem->name}]不可流转到[{$newFlowItem->name}]");
-                        }
-                        if ($currentFlowItem->userlimit) {
-                            $isProjectOwner = $this->useridInTheProject(User::userid()) === 2;
-                            if (!$isProjectOwner && !in_array(User::userid(), $currentFlowItem->userids)) {
-                                throw new ApiException("当前状态[{$currentFlowItem->name}]仅限状态负责人或项目负责人修改");
-                            }
-                        }
-                    }
+                ProjectWorkflow::assertTransition($this, $newFlowItem, User::userid());
+                if (Arr::exists($data, 'complete_at')
+                    && (Timer::isDate($data['complete_at']) !== ($newFlowItem->status === 'end'))) {
+                    throw new ApiException('完成标记与工作流状态不一致');
                 }
                 if ($newFlowItem->status == 'end') {
                     // 判断自动完成
@@ -790,21 +819,12 @@ class ProjectTask extends AbstractModel
                     if ($this->complete_at) {
                         throw new ApiException('任务已完成');
                     }
-                    // 只有用户单独提交 complete_at 时才自动设置工作流状态
-                    if (!Arr::exists($data, 'flow_item_id')) {
-                        $flowItemName = $this->checkAndAutoSetFlowItem('end', -4005);
-                    } else {
-                        $flowItemName = isset($newFlowItem) ? $newFlowItem->name : null;
-                    }
+                    $flowItemName = isset($newFlowItem) ? $newFlowItem->name : $completionFlow?->name;
                     $this->completeTask(Carbon::now(), $flowItemName);
                 } else {
                     // 标记未完成
                     if (!$this->complete_at) {
                         throw new ApiException('未完成任务');
-                    }
-                    // 只有用户单独提交 complete_at 时才自动设置工作流状态
-                    if (!Arr::exists($data, 'flow_item_id')) {
-                        $this->checkAndAutoSetFlowItem('start', -4006);
                     }
                     $this->completeTask(null);
                 }
@@ -1284,6 +1304,8 @@ class ProjectTask extends AbstractModel
             $task->complete_at = null;
             $task->created_at = Carbon::now();
             $task->save();
+            TaskDeliveryGate::invalidate($task, array_keys(TaskDeliveryGate::KINDS));
+            $task->save();
             // 复制任务内容
             if ($source->content) {
                 $tmp = $source->content->replicate();
@@ -1417,6 +1439,11 @@ class ProjectTask extends AbstractModel
         $endFlowItem = $flowItems['end'];
 
         foreach ($subTasks as $subTask) {
+            if ((int) $subTask->project_id === $projectId) {
+                $subTask->column_id = $columnId;
+                $subTask->save();
+                continue;
+            }
             $subTask->project_id = $projectId;
             $subTask->column_id = $columnId;
             // 根据完成状态映射工作流
@@ -1590,46 +1617,16 @@ class ProjectTask extends AbstractModel
     }
 
     /**
-     * 检查并自动设置工作流状态
-     * @param string $status 目标状态类型 ('start' 或 'end')
-     * @param int $errorCode 多状态时的错误码 (-4005 或 -4006)
-     * @return string|null 自动设置的状态名称，无状态时返回 null
+     * 直接完成或重新打开时，解析唯一目标状态；多个目标由客户端显式选择。
      */
-    private function checkAndAutoSetFlowItem(string $status, int $errorCode): ?string
+    private function resolveCompletionFlowItem(string $status, int $errorCode): ?ProjectFlowItem
     {
-        $flowItems = ProjectFlowItem::whereProjectId($this->project_id)
-            ->whereStatus($status)
-            ->get(['id', 'name', 'status', 'color']);
-
+        $flowItems = ProjectFlowItem::whereProjectId($this->project_id)->whereStatus($status)->get();
         if ($flowItems->count() > 1) {
             $msg = $status === 'end' ? '存在多个结束状态，请选择要使用的状态' : '存在多个开始状态，请选择要使用的状态';
-            throw new ApiException($msg, [
-                'task_id' => $this->id,
-                'flow_items' => $flowItems->toArray(),
-            ], $errorCode);
+            throw new ApiException($msg, ['task_id' => $this->id, 'flow_items' => $flowItems->toArray()], $errorCode);
         }
-
-        if ($flowItems->count() == 1) {
-            $autoFlowItem = $flowItems->first();
-            $oldFlowItemId = $this->flow_item_id;
-            $oldFlowItemName = $this->flow_item_name;
-            $this->flow_item_id = $autoFlowItem->id;
-            $this->flow_item_name = $autoFlowItem->status . "|" . $autoFlowItem->name . "|" . $autoFlowItem->color;
-
-            if ($oldFlowItemId != $this->flow_item_id) {
-                ProjectTaskFlowChange::createInstance([
-                    'task_id' => $this->id,
-                    'userid' => User::userid(),
-                    'before_flow_item_id' => $oldFlowItemId,
-                    'before_flow_item_name' => $oldFlowItemName,
-                    'after_flow_item_id' => $this->flow_item_id,
-                    'after_flow_item_name' => $this->flow_item_name,
-                ])->save();
-            }
-            return $autoFlowItem->name;
-        }
-
-        return null;
+        return $flowItems->first();
     }
 
     /**
@@ -1648,6 +1645,7 @@ class ProjectTask extends AbstractModel
                     return; // 本来就未完成
                 }
                 $this->complete_at = null;
+                TaskDeliveryGate::invalidate($this, ['deployment', 'acceptance']);
                 $this->addLog("标记{任务}未完成");
                 if ($addMsg) {
                     WebSocketDialogMsg::sendMsg(null, $this->dialog_id, 'notice', [
@@ -1658,6 +1656,10 @@ class ProjectTask extends AbstractModel
                 // 标记已完成
                 if ($this->complete_at) {
                     return; // 本来就已完成
+                }
+                $flowItem = ProjectFlowItem::whereProjectId($this->project_id)->find($this->flow_item_id);
+                if ($flowItem?->gate_role !== 'cancelled' && !(!$flowItem?->gate_role && $complete_name === '已取消')) {
+                    TaskDeliveryGate::assertReady($this);
                 }
                 if ($this->parent_id == 0) {
                     if (self::whereParentId($this->id)->whereCompleteAt(null)->exists()) {
@@ -2164,6 +2166,24 @@ class ProjectTask extends AbstractModel
     public function moveTask(int $projectId, int $columnId, int $flowItemId = 0, array $owner = [], array $assist = [], ?string $completed = null)
     {
         AbstractModel::transaction(function () use ($projectId, $columnId, $flowItemId, $owner, $assist, $completed) {
+            $locked = self::whereId($this->id)->lockForUpdate()->firstOrFail();
+            if ($locked->flow_item_id != $this->flow_item_id || $locked->project_id != $this->project_id) {
+                throw new ApiException('任务状态已更新，请刷新后重试');
+            }
+            $this->delivery_gates = $locked->delivery_gates;
+            if ($flowItemId) {
+                $target = ProjectFlowItem::whereProjectId($projectId)->find($flowItemId);
+                if (!$target) {
+                    throw new ApiException('任务状态不存在');
+                }
+                if ($projectId === (int) $this->project_id) {
+                    if ($flowItemId !== (int) $this->flow_item_id) {
+                        ProjectWorkflow::assertTransition($this, $target, User::userid());
+                    }
+                } else {
+                    TaskDeliveryGate::assertReady($this, $target);
+                }
+            }
             $newTaskUser =  array_merge($owner, $assist);
             //
             $oldProject = Project::find($this->project_id);

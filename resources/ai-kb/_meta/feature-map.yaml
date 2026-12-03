@@ -183,6 +183,7 @@ features:
       - task.recurring.howto
       - task.edit.howto.basic
       - task.complete.howto
+      - task.delivery-gates.howto
       - task.move.howto.column
       - task.move.howto.cross-project
       - task.sort.howto

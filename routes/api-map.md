@@ -2,7 +2,7 @@
 
 > 此文件由 `php artisan doc:api-map` 生成，勿手改。
 
-接口总数：325
+接口总数：329
 
 ## 路由规则
 
@@ -97,7 +97,7 @@ API 使用动态路由（见 `routes/web.php`），URL 段映射为控制器方�
 | api/users/favorites/clean | favorites__clean() | post | 清理用户收藏 |
 | api/users/favorite/check | favorite__check() | get | 检查收藏状态 |
 
-## project（ProjectController）
+## project（ProjectController 与项目辅助控制器）
 
 | URL | 方法名 | HTTP | 说明 |
 | --- | --- | --- | --- |
@@ -173,6 +173,10 @@ API 使用动态路由（见 `routes/web.php`），URL 段映射为控制器方�
 | api/project/tag/list | tag__list() | get | 标签列表 |
 | api/project/task/ai_apply | task__ai_apply() | post | 采纳AI建议 |
 | api/project/task/ai_dismiss | task__ai_dismiss() | post | 忽略AI建议 |
+| api/project/templates/workflow | workflow() | get | 获取默认交付工作流 |
+| api/project/gates/lists | lists() | get | 获取任务确认关卡 |
+| api/project/gates/save | save() | post | 配置或重新发起任务确认关卡 |
+| api/project/gates/decide | decide() | post | 记录任务确认关卡结论 |
 
 ## system（SystemController）
 

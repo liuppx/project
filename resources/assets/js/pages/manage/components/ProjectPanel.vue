@@ -419,6 +419,9 @@
                 <FormItem prop="desc" :label="$L('项目介绍')">
                     <Input ref="projectDesc" type="textarea" :autosize="{ minRows: 3, maxRows: 5 }" v-model="settingData.desc" :maxlength="255" :placeholder="`${$L('选填')} (${$L('支持 Markdown 格式')})`"></Input>
                 </FormItem>
+                <FormItem v-if="projectData.template_config && projectData.template_config.archive_condition" :label="$L('项目归档条件')">
+                    {{$L(projectData.template_config.archive_condition)}}
+                </FormItem>
                 <FormItem :label="$L('自动归档')" prop="archive_method">
                     <RadioGroup :value="settingData.archive_method" @on-change="formArchived">
                         <Radio label="system">{{$L('系统默认')}}</Radio>

@@ -49,7 +49,7 @@
                                     </template>
                                     <template v-else-if="rule.type === 'limit'">
                                         <span class="rule-status" :class="rule.status">{{rule.name}}</span>
-                                        <span>{{$L('仅限任务负责人和项目管理员修改状态')}}</span>
+                                        <span>{{$L('仅限状态负责人、项目负责人或项目管理员修改状态')}}</span>
                                     </template>
                                     <template v-else-if="rule.type === 'column'">
                                         <span>{{$L('流转到')}}</span>
@@ -209,6 +209,15 @@
                 <div class="workflow-setting-box">
                     <h3>{{ $L('状态负责人') }}</h3>
                     <div class="form-box">
+                        <FormItem :label="$L('关卡语义')">
+                            <Select v-model="settingData.gate_role">
+                                <Option value="">{{$L('普通状态')}}</Option>
+                                <Option value="review">{{$L('等待方案评审')}}</Option>
+                                <Option value="blocked">{{$L('阻塞')}}</Option>
+                                <Option value="cancelled">{{$L('取消')}}</Option>
+                            </Select>
+                            <div class="form-tip">{{$L('评审与阻塞使用进行中类型，取消使用结束类型。')}}</div>
+                        </FormItem>
                         <FormItem prop="userids" :label="$L('状态负责人')">
                             <UserSelect v-model="settingData.userids" :project-id="projectId" :multiple-max="5" :title="$L('选择状态负责人')"/>
                         </FormItem>
@@ -224,8 +233,7 @@
                         </FormItem>
                         <FormItem prop="userlimit" :label="$L('限制负责人')">
                             <iSwitch v-model="settingData.userlimit" :true-value="1" :false-value="0"/>
-                            <div v-if="settingData.userlimit===1" class="form-tip">{{$L(`流转到【${settingData.name}】时，[任务负责人] 和 [项目管理员] 可以修改状态。`)}}</div>
-                            <div v-else class="form-tip">{{$L(`流转到【${settingData.name}】时，[任务负责人] 和 [项目管理员] 可以修改状态。`)}}</div>
+                            <div v-if="settingData.userlimit===1" class="form-tip">{{$L('仅限当前状态配置的状态负责人、项目负责人或项目管理员向其他状态流转。')}}</div>
                         </FormItem>
                     </div>
                 </div>
@@ -414,66 +422,21 @@ export default {
         },
 
         onCreate() {
-            let id = -1 * $A.randNum(1000, 10000);
-            this.list.push({
-                "id": id,
-                "name": "Default",
-                "project_flow_item": [
-                    {
-                        "id": -10,
-                        "name": this.$L("待处理"),
-                        "status": "start",
-                        "turns": [-10, -11, -12, -13, -14],
-                        "userids": [],
-                        "usertype": 'add',
-                        "userlimit": 0,
-                        "columnid": 0,
-                    },
-                    {
-                        "id": -11,
-                        "name": this.$L("进行中"),
-                        "status": "progress",
-                        "turns": [-10, -11, -12, -13, -14],
-                        "userids": [],
-                        "usertype": 'add',
-                        "userlimit": 0,
-                        "columnid": 0,
-                    },
-                    {
-                        "id": -12,
-                        "name": this.$L("待测试"),
-                        "status": "test",
-                        "turns": [-10, -11, -12, -13, -14],
-                        "userids": [],
-                        "usertype": 'add',
-                        "userlimit": 0,
-                        "columnid": 0,
-                    },
-                    {
-                        "id": -13,
-                        "name": this.$L("已完成"),
-                        "status": "end",
-                        "turns": [-10, -11, -12, -13, -14],
-                        "userids": [],
-                        "usertype": 'add',
-                        "userlimit": 0,
-                        "columnid": 0,
-                    },
-                    {
-                        "id": -14,
-                        "name": this.$L("已取消"),
-                        "status": "end",
-                        "color": "#999999",
-                        "turns": [-10, -11, -12, -13, -14],
-                        "userids": [],
-                        "usertype": 'add',
-                        "userlimit": 0,
-                        "columnid": 0,
-                    }
-                ]
-            })
-            this.openIndex = "index_" + id;
-            this.$nextTick(this.syncScroller);
+            this.loadIng++;
+            this.$store.dispatch("call", {url: 'project/templates/workflow', data: {project_id: this.projectId}}).then(({data}) => {
+                this.list.push({
+                    id: -1 * $A.randNum(1000, 10000),
+                    name: 'Default',
+                    project_flow_item: data,
+                    project_flow_bak: [],
+                });
+                this.openIndex = `index_${this.list[this.list.length - 1].id}`;
+                this.$nextTick(this.syncScroller);
+            }).catch(({msg}) => {
+                $A.modalError(msg);
+            }).finally(() => {
+                this.loadIng--;
+            });
         },
 
         onDelete(data) {
@@ -521,6 +484,7 @@ export default {
                     this.$set(this.settingData, 'usertype', item.usertype);
                     this.$set(this.settingData, 'userlimit', item.userlimit);
                     this.$set(this.settingData, 'columnid', item.columnid);
+                    this.$set(this.settingData, 'gate_role', item.gate_role || '');
                     this.userShow = true;
                     break;
 
@@ -548,6 +512,7 @@ export default {
                     this.$set(item, 'usertype', this.settingData.usertype)
                     this.$set(item, 'userlimit', this.settingData.userlimit)
                     this.$set(item, 'columnid', this.settingData.columnid)
+                    this.$set(item, 'gate_role', this.settingData.gate_role || '')
                 }
             })
         },
@@ -588,20 +553,17 @@ export default {
                         return '请输入状态名称'
                     }
                     const id = $A.randNum(100000, 999999) * -1;
-                    const turns = data.project_flow_item.map(({id}) => id)
                     data.project_flow_item.push({
                         id,
                         name,
-                        status: 'end',
-                        turns,
+                        status: 'progress',
+                        turns: [id],
                         userids: [],
                         usertype: 'add',
                         userlimit: 0,
                         columnid: 0,
                     })
-                    data.project_flow_item.some(item => {
-                        item.turns.push(id)
-                    })
+
                 }
             });
         },
