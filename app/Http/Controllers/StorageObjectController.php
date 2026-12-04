@@ -21,6 +21,10 @@ class StorageObjectController extends Controller
         }
 
         $key = 'uploads/' . $path;
+        if (!PersistentStorage::isPersistentKey($key)) {
+            abort(404);
+        }
+
         if (PersistentStorage::usesS3() && PersistentStorage::exists($key)) {
             return redirect()->away(PersistentStorage::temporaryUrl($key, now()->addMinutes(10)));
         }

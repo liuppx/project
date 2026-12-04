@@ -33,6 +33,13 @@ class StorageObjectControllerTest extends TestCase
         $this->get('/' . $key)->assertNotFound();
     }
 
+    public function test_unregistered_upload_namespace_returns_not_found(): void
+    {
+        config()->set('dootask.file_storage_disk', 's3');
+
+        $this->get('/uploads/.env')->assertNotFound();
+    }
+
     public function test_s3_crop_failure_falls_back_to_original_object(): void
     {
         Storage::fake('s3');
