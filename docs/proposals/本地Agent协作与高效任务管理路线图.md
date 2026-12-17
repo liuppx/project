@@ -131,7 +131,7 @@ Project 当前不执行部署命令。只有 Tester 和 GitHub 闭环已验证�
 
 ## 迭代 1 本地实现进展
 
-截至 2026-12-17，Project 与 Marketplace 的当前 `main` 工作区已完成第一轮本地实现，尚未形成生产或隔离环境的端到端验收。
+截至 2026-12-18，第一轮实现已提交并提交社区评审，尚未形成生产或隔离环境的端到端验收。Project 实现见 [PR #66](https://github.com/yeying-community/project/pull/66)，Marketplace 本地适配见 [PR #24](https://github.com/yeying-community/marketplace/pull/24)，共享 Tester 用例见 [PR #95](https://github.com/yeying-community/tester/pull/95)。
 
 - Project 增加单独的 `agent_execution` 令牌范围，并限制为读取任务执行上下文、读取绑定任务讨论、领取已有运行和回报运行状态。此范围不能与文件柜范围组合。
 - Marketplace 的 `yeying-project` 增加 `[agent]` 凭据配置和执行命令。领取凭据存放于权限为 `0600` 的 `.project/run-<run-id>.json`，成功终态回报后清除密钥。
