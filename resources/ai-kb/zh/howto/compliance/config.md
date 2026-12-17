@@ -14,13 +14,13 @@ aliases:
 related_tools: []
 related_pages: []
 prerequisites:
-  - 需要系统管理员或超级管理员权限
+  - 需要在当前登录会话启用管理员模式
   - 部分项需要服务器管理员配合（HTTPS / 备份脚本）
 negative:
   - YeYing 没有「一键合规检查」按钮
   - 多数合规项是人工 + 脚本组合，没有自动巡检
   - 合规问题的法律责任在私有部署方，YeYing 仅提供能力
-last_verified: v0.0.1
+last_verified: v0.0.2
 ---
 
 # 合规配置项检查清单

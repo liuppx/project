@@ -145,7 +145,9 @@ class WalletAuthController extends AbstractController
         }
         $wallet->update(['last_login_at' => Carbon::now()]);
         return Base::retSuccess('success', [
-            'token' => User::generateTokenNoDevice($user, max(1, intval(Base::settingFind('system', 'token_valid_days', 30))) * 86400),
+            'token' => User::generateToken($user, true),
+            'can_switch_admin' => $user->hasAdminRole(),
+            'admin_mode' => false,
             'userid' => $user->userid,
             'address' => $address,
             'is_new' => false,
@@ -362,7 +364,9 @@ class WalletAuthController extends AbstractController
 
         $wallet->update(['last_login_at' => Carbon::now()]);
         return Base::retSuccess('success', [
-            'token' => User::generateTokenNoDevice($user, max(1, intval(Base::settingFind('system', 'token_valid_days', 30))) * 86400),
+            'token' => User::generateToken($user, true),
+            'can_switch_admin' => $user->hasAdminRole(),
+            'admin_mode' => false,
             'userid' => $user->userid,
             'did' => $did,
             'walletAddress' => $address,

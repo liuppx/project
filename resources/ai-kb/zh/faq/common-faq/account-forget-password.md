@@ -18,8 +18,8 @@ prerequisites: []
 negative:
   - 找回密码必须能收到邮件，邮箱未验证或邮件服务未配则只能找管理员
   - LDAP / 域账号的密码在域控修改，YeYing 自助找回无效
-  - 超级管理员（id=1）忘密码不能用前端找回，必须走服务器命令重置
-last_verified: v0.0.1
+  - 管理员同样使用本人登录凭据，重置密码不会赋予管理角色
+last_verified: v0.0.2
 ---
 
 # 忘记密码怎么办
@@ -46,20 +46,11 @@ YeYing 不存域账号密码，找回入口对域账号无效。找公司 IT 重
 2. 点「重置密码」→ 设新密码或自动生成
 3. 私下告知，登录后让用户立即改
 
-## 超级管理员忘密码
-不能用前端「忘记密码」，走服务器：
+## 管理员忘密码
+管理员使用本人账号。若无法通过正常方式恢复，请部署维护者核对成员身份，按需执行 `./cmd repassword <成员ID或邮箱>`。命令必须指定目标，不会默认选择首位管理员。需要恢复管理入口时，也可按 [[role-permission.grant-admin.howto]] 指定其他已有正式成员。
 
-```bash
-sudo ./cmd artisan tinker
-# 在 tinker 内
-\App\Models\User::whereUserid(1)->first()->update(['userpass' => \App\Models\User::md5s('新密码')]);
-```
-
-参考 `app/Models/User.php` 的 md5s 加密方式。
-
-## 不要做
-- 不要直接改库 `users.userpass`，必须用 `md5s()` 加密
-- 不要给所有用户用同一个临时密码
+## 注意
+- 不要直接改库或共用账号密码
 
 ## 相关
 - 登不进去：[[common-faq.account-cant-login.faq]]

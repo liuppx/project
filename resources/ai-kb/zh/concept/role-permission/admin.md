@@ -1,6 +1,6 @@
 ---
 id: role-permission.admin.concept
-title: 系统管理员（admin identity）
+title: 系统管理员角色与模式
 type: concept
 feature: role-permission
 scope: end-user
@@ -12,37 +12,24 @@ aliases:
   - 谁是管理员
   - 怎么算管理员
   - userIsAdmin
+  - 切换到管理员模式
+  - 切换到用户模式
 related_tools: []
 related_pages: []
 prerequisites: []
 negative:
-  - 系统管理员不能修改超级管理员的资料和设置
-  - 系统管理员不会自动成为项目负责人或任务负责人，仍按项目/任务级权限判断
-  - identity 是数组，可能同时含 admin、temp、disable 等多个标记
-last_verified: v1.7.90
+  - 系统管理员不会自动成为项目或任务负责人
+  - 普通用户模式不能操作团队管理
+last_verified: v0.0.2
 ---
 
-# 系统管理员（admin identity）
+# 系统管理员角色与模式
 
-## 定义
-系统管理员是 `users.identity` 字段数组中包含字符串 `'admin'` 的用户。后端通过 `User::auth('admin')` 和 `$user->isAdmin()` 判断，前端通过 `store.state.userIsAdmin` 判断。允许同时存在多个系统管理员。
+## 角色与模式
+同一个正式成员可以拥有系统管理员角色。登录后默认使用用户模式。打开头像菜单，选择「切换到管理员模式」，竖屏设备从「设置」列表切换。进入后才可使用团队管理、系统设置、访问令牌审计等入口。完成后选择「切换到用户模式」。
 
-## 关键属性
-- **identity 字段是字符串数组**：可能值包括 `admin` / `temp`（临时账号） / `disable`（已离职） / `ldap`（LDAP 用户）等
-- **可多人持有**：任意系统管理员（含超管）都可授予或取消他人的 admin 身份
-- **由超管或现任 admin 授予**：通过 `POST api/users/operation` 的 `setadmin` / `clearadmin` 类型设置
-- **不与项目/任务权限挂钩**：管理员身份只对系统级功能生效；进项目/任务仍按项目级权限判断
+## 会话
+切换保持本人 ID、登录凭据和业务归属不变。同一个登录会话的多个页面共享模式，另一台设备独立登录时从用户模式开始。撤销角色会关闭所有会话的管理权限。重新授权后仍需主动切换。
 
-## 主要权限
-- 团队管理：创建、编辑、删除、禁用、设为临时、设为离职会员
-- 系统设置、LDAP、邮件、推送、举报、合规设置
-- 数据导出（6 种）、应用市场管理、部门管理（增删改、任命部门负责人/管理员）
-- 创建用户（`POST api/users/createuser`）、批量导入
-
-## 不包括
-- 不能修改超级管理员的资料（被 `checkSystem(1)` 拦截）
-- 不能直接看任意项目内的任务（仍需是项目成员或被任务可见用户名单包含）
-- 不能解散别人是群主的群（除非是超管兜底）
-
-## 怎么变成管理员
-要别人授权，见 [[role-permission.grant-admin.howto]]。
+## 接口
+个人资料中的 `can_switch_admin` 表示有切换资格，`admin_mode` 表示当前模式。团队成员列表展示的是角色。授权步骤见 [[role-permission.grant-admin.howto]]。

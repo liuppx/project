@@ -53,6 +53,7 @@ import emitter from "../../../store/events";
 
 export default {
     components: {MobileNavTitle},
+    inject: ['switchAdminMode'],
     data() {
         return {
             deviceCount: 0,
@@ -74,8 +75,12 @@ export default {
     computed: {
         ...mapState(['userInfo', 'userIsAdmin', 'clientNewVersion', 'systemConfig']),
 
+        adminPageBlocked() {
+            return !this.userIsAdmin && ['manage-setting-system', 'manage-setting-license', 'manage-setting-automation-audit'].includes(this.routeName)
+        },
+
         showContent() {
-            return this.$route.path.match(/^\/manage\/setting\/[\w-]+$/)
+            return !this.adminPageBlocked && this.$route.path.match(/^\/manage\/setting\/[\w-]+$/)
         },
 
         menu() {
@@ -99,6 +104,13 @@ export default {
                 ])
             }
 
+            if (this.windowPortrait && this.userInfo.can_switch_admin) {
+                menu.push({
+                    path: 'adminMode',
+                    name: this.userIsAdmin ? '切换到用户模式' : '切换到管理员模式',
+                    divided: true,
+                })
+            }
             if (this.userIsAdmin) {
                 menu.push(...[
                     {path: 'system', name: '系统设置', divided: true},
@@ -137,6 +149,12 @@ export default {
     },
 
     watch: {
+        adminPageBlocked: {
+            immediate: true,
+            handler(blocked) {
+                if (blocked) this.goForward({name: 'manage-setting-personal'}, true);
+            }
+        },
         routeName: {
             handler(name) {
                 if (name === 'manage-setting' && this.windowLandscape) {
@@ -150,6 +168,9 @@ export default {
     methods: {
         toggleRoute(path) {
             switch (path) {
+                case 'adminMode':
+                    this.switchAdminMode();
+                    break;
                 case 'clearCache':
                     $A.modalConfirm({
                         title: '清除缓存',

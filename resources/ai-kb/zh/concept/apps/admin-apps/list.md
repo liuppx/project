@@ -18,8 +18,8 @@ prerequisites:
 negative:
   - 普通成员看不到管理员应用区，整块都不会渲染
   - 管理员应用不通过应用市场安装，是主程序内置
-  - 超级管理员专属功能（如 License Key、合规设置）不属于这里，需走系统设置
-last_verified: v0.0.1
+  - License Key 等入口位于管理员模式的设置菜单
+last_verified: v0.0.2
 ---
 
 # 管理员应用全集

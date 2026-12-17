@@ -14,7 +14,10 @@
                     <div class="manage-box-avatar">
                         <UserAvatar :userid="userId" :size="36"/>
                     </div>
-                    <span>{{userInfo.nickname}}</span>
+                    <span>
+                        {{userInfo.nickname}}
+                        <small v-if="userIsAdmin" class="admin-mode-label">{{$L('管理员模式')}}</small>
+                    </span>
                     <Badge v-if="!!clientNewVersion" class="manage-box-top-report" dot/>
                     <div class="manage-box-arrow">
                         <Icon type="ios-arrow-up" />
@@ -290,7 +293,7 @@
 
         <div class="manage-box-main" :role="routeName">
             <div class="manage-status-bar"><span></span></div>
-            <keep-alive>
+            <keep-alive :key="userIsAdmin ? 'admin' : 'user'">
                 <router-view class="manage-box-view" @on-click="onTabbarClick"></router-view>
             </keep-alive>
             <div class="manage-navigation-bar"><span></span></div>
@@ -500,9 +503,13 @@ export default {
         DepartmentOwnerView
     },
     directives: {longpress, TransferDom},
+    provide() {
+        return {switchAdminMode: this.switchAdminMode}
+    },
     data() {
         return {
             loadIng: 0,
+            switchingAdminMode: false,
 
             mateName: /macintosh|mac os x/i.test(navigator.userAgent) ? '⌘' : 'Ctrl',
 
@@ -769,6 +776,13 @@ export default {
                 {path: 'download', name: '下载内容', visible: !!this.$Electron},
                 {path: 'mcpServer', name: '启用桌面 MCP 服务器', visible: !!this.$Electron, selected: this.mcpServerStatus.running === 'running'},
             ];
+            if (this.userInfo.can_switch_admin) {
+                array.push({
+                    path: 'adminMode',
+                    name: userIsAdmin ? '切换到用户模式' : '切换到管理员模式',
+                    divided: true,
+                })
+            }
             if (userIsAdmin) {
                 array.push(...[
                     {path: 'personal', name: '个人设置', divided: true},
@@ -894,6 +908,14 @@ export default {
             this.chackPass();
         },
 
+        userIsAdmin(enabled) {
+            if (!enabled) {
+                this.allUserShow = false;
+                this.allProjectShow = false;
+                this.complaintShow = false;
+            }
+        },
+
         projectKeyValue(val) {
             if (val == '') {
                 return;
@@ -917,6 +939,9 @@ export default {
 
         windowActive(active) {
             if (!active) return
+            if (this.userInfo.can_switch_admin && !this.switchingAdminMode) {
+                this.$store.dispatch('getUserInfo').catch(() => {});
+            }
             this.$store.dispatch("getProjectByQueue", 600);
         },
 
@@ -1043,8 +1068,34 @@ export default {
             this.$set(this.openMenu, id, !this.openMenu[id])
         },
 
+        async switchAdminMode() {
+            if (this.switchingAdminMode || !this.userInfo.can_switch_admin) return;
+            this.switchingAdminMode = true;
+            const token = this.userInfo.token;
+            try {
+                const {data} = await this.$store.dispatch('call', {
+                    url: 'adminmode/switch',
+                    method: 'post',
+                    data: {mode: this.userIsAdmin ? 'user' : 'admin'},
+                });
+                if (token !== this.userInfo.token || data.userid !== this.userId) return;
+                await this.$store.dispatch('saveUserInfoBase', {...this.userInfo, ...data});
+                $A.messageSuccess(data.admin_mode ? '已切换到管理员模式' : '已切换到用户模式');
+            } catch ({msg}) {
+                $A.messageError(msg);
+            } finally {
+                this.switchingAdminMode = false;
+                if (token === this.userInfo.token) {
+                    this.$store.dispatch('getUserInfo').catch(() => {});
+                }
+            }
+        },
+
         settingRoute(path) {
             switch (path) {
+                case 'adminMode':
+                    this.switchAdminMode();
+                    return;
                 case 'departmentOwnerView':
                     this.departmentOwnerViewShow = true;
                     return;
@@ -1141,6 +1192,9 @@ export default {
         menuVisibleChange(visible) {
             this.visibleMenu = visible
             // 当菜单展开时，获取最新的浏览历史
+            if (visible && this.userInfo.can_switch_admin && !this.switchingAdminMode) {
+                this.$store.dispatch('getUserInfo').catch(() => {});
+            }
             if (visible && !this.taskBrowseLoading) {
                 this.loadTaskBrowseHistory()
             }

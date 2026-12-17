@@ -228,7 +228,7 @@ class SystemController extends AbstractController
         $setting['msg_unread_time_ranges'] = is_array($setting['msg_unread_time_ranges']) ? $setting['msg_unread_time_ranges'] : [[]];
         $setting['ignore_addr'] = $setting['ignore_addr'] ?: '';
         //
-        if ($type != 'save' && !in_array('admin', $user->identity)) {
+        if ($type != 'save' && !$user->isAdmin()) {
             $setting = array_intersect_key($setting, array_flip(['reg_verify']));
         }
         //

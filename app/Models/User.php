@@ -3,8 +3,10 @@
 namespace App\Models;
 
 use App\Exceptions\ApiException;
+use App\Module\AdminMode;
 use App\Module\Base;
 use App\Module\Doo;
+use App\Module\Lock;
 use App\Module\Apps;
 use App\Module\Table\OnlineData;
 use App\Observers\AbstractObserver;
@@ -244,13 +246,21 @@ class User extends AbstractModel
         return in_array('disable', $this->identity);
     }
 
-    /**
-     * 返回是否管理员
-     * @return bool
-     */
-    public function isAdmin()
+    public function canBeAdmin(): bool
     {
-        return in_array('admin', $this->identity);
+        return !$this->bot && !$this->isTemp() && !$this->isDisable(true);
+    }
+
+    /** 成员角色仅用于展示和授权管理。 */
+    public function hasAdminRole(): bool
+    {
+        return in_array('admin', $this->identity, true) && $this->canBeAdmin();
+    }
+
+    /** 管理操作必须使用当前会话的有效权限。 */
+    public function isAdmin(): bool
+    {
+        return AdminMode::active($this);
     }
 
     /**
@@ -292,7 +302,7 @@ class User extends AbstractModel
      */
     public function identity($identity)
     {
-        if (!in_array($identity, $this->identity)) {
+        if ($identity === 'admin' ? !$this->isAdmin() : !in_array($identity, $this->identity)) {
             throw new ApiException('权限不足');
         }
     }
@@ -324,6 +334,10 @@ class User extends AbstractModel
     public function deleteUser($reason)
     {
         $ret = AbstractModel::transaction(function () use ($reason) {
+            $member = self::whereUserid($this->userid)->lockForUpdate()->first();
+            if ($member && in_array('admin', $member->identity, true)) {
+                throw new ApiException('请先由其他管理员取消该成员的管理员角色');
+            }
             // 删除原因
             $userDelete = UserDelete::createInstance([
                 'operator' => User::userid(),
@@ -409,8 +423,8 @@ class User extends AbstractModel
         $user->created_ip = Base::getIp();
         if ($user->save()) {
             $setting = Base::setting('system');
-            $reg_identity = $setting['reg_identity'] ?: 'normal';
-            $all_group_autoin = $setting['all_group_autoin'] ?: 'yes';
+            $reg_identity = ($setting['reg_identity'] ?? null) ?: 'normal';
+            $all_group_autoin = ($setting['all_group_autoin'] ?? null) ?: 'yes';
             // 注册临时身份
             if ($reg_identity === 'temp') {
                 $user->identity = Base::arrayImplode(array_merge(array_diff($user->identity, ['temp']), ['temp']));
@@ -843,11 +857,25 @@ class User extends AbstractModel
         }
         if ($refresh) {
             $days = $userinfo->bot ? 0 : max(1, intval(Base::settingFind('system', 'token_valid_days', 30)));
-            $token = Doo::tokenEncode($userinfo->userid, $userinfo->email, $userinfo->encrypt, $days);
+            // Some installed FFI runtimes issue identical JWTs when the same member
+            // signs in twice in one second. A token is the device-session key, so
+            // serialize issuance and wait for the next runtime timestamp if needed.
+            $token = Lock::withLock("userTokenGenerate:{$userinfo->userid}", function () use ($userinfo, $days) {
+                for ($attempt = 0; $attempt < 5; $attempt++) {
+                    $candidate = Doo::tokenEncode($userinfo->userid, $userinfo->email, $userinfo->encrypt, $days);
+                    if (!UserDevice::withTrashed()->whereHash(md5($candidate))->exists()) {
+                        UserDevice::record($candidate);
+                        return $candidate;
+                    }
+                    $fraction = microtime(true) - floor(microtime(true));
+                    usleep(max(1000, (int)((1 - $fraction) * 1_000_000)));
+                }
+                throw new ApiException('无法创建独立登录会话，请重试');
+            });
         } else {
             $token = Doo::userToken();
+            UserDevice::record();
         }
-        UserDevice::record($token);
         unset($userinfo->encrypt);
         unset($userinfo->password);
         return $userinfo->token = $token;

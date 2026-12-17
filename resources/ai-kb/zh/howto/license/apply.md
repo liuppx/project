@@ -3,7 +3,7 @@ id: license.howto
 title: 申请与录入社区授权配置
 type: howto
 feature: license
-scope: super-admin
+scope: admin
 locale: zh
 aliases:
   - 申请社区授权配置
@@ -18,12 +18,12 @@ related_tools: []
 related_pages: []
 prerequisites:
   - 需要进入「系统设置」→「License」页面（仅管理员可见）
-  - 保存 License 仅超级管理员（第一个注册用户）可执行
+  - 保存 License 需要在当前会话切换到管理员模式
 negative:
   - 不能在终端外部直接编辑 License 文件，必须走管理端 API
   - 开源运行时下，License 只是项目本地的授权描述文件，不再依赖官方签发
   - 若你自定义了 people / SN / MAC 约束，仍需保证内容与当前实例匹配
-last_verified: v0.0.1
+last_verified: v0.0.2
 ---
 
 # 申请与录入社区授权配置
@@ -37,7 +37,7 @@ last_verified: v0.0.1
 
 ## 操作步骤
 
-### 第 1 步 - 获取当前终端信息
+## 第 1 步 - 获取当前终端信息
 在「License」页面顶部，夜莺会显示：
 
 - **doo_sn** — 终端 SN（机器指纹，每次部署生成）
@@ -47,7 +47,7 @@ last_verified: v0.0.1
 
 这些字段是申请 License 时必须提供给签发方的信息。
 
-### 第 2 步 - 准备授权配置内容
+## 第 2 步 - 准备授权配置内容
 开源运行时默认就是社区版，不录入任何内容也能正常使用；如果你希望明确保存一份本地授权配置，可准备 JSON 文本，例如：
 
 ```json
@@ -67,7 +67,7 @@ last_verified: v0.0.1
 - `mac` 可填当前实例的一个或多个 MAC；不想做 MAC 绑定时可传空数组
 - `expired_at` 留空或 `null` 表示不过期
 
-### 第 3 步 - 录入授权配置
+## 第 3 步 - 录入授权配置
 1. 把准备好的 JSON 文本整段复制
 2. 粘贴到「社区授权」页的输入框
 3. 点击「保存」（接口字段 `license`，调用 `type=save`）
@@ -85,6 +85,6 @@ last_verified: v0.0.1
 详细处理见 [[license.expire.faq]]。
 
 ## 不支持
-- 普通管理员能看 License 信息但不能保存；只有超级管理员（id=1）能 save
+- 用户模式无法查看或保存 License
 - 不支持上传文件方式，仅接受文本字段
 - 旧版官方 `doo.so` 加密 License 不能直接被开源运行时解析；迁移时应改写成项目自己的 JSON 结构

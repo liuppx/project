@@ -24,11 +24,11 @@ class UsersTableSeeder extends Seeder
             0 =>
             array (
                 'userid' => 1,
-                'identity' => ',admin,',
+                'identity' => '',
                 'az' => 'A',
-                'email' => 'admin@yeying.com',
-                'nickname' => '',
-                'profession' => '管理员',
+                'email' => 'member@example.invalid',
+                'nickname' => '示例成员',
+                'profession' => '示例成员',
                 'userimg' => '',
                 'encrypt' => 'AJnoOb',
                 'password' => '7d996ac317f1b9db564750ef3b8790fc',

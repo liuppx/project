@@ -271,6 +271,7 @@ class OpenSourceDooRuntime extends AbstractDooRuntime
         $payload = [
             'iss' => config('app.url') ?: 'yeying',
             'iat' => $now,
+            'jti' => bin2hex(random_bytes(16)),
             'nbf' => $now,
             'userid' => intval($userid),
             'email' => strval($email),

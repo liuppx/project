@@ -3,7 +3,7 @@ id: license.concept
 title: License Key 是什么
 type: concept
 feature: license
-scope: super-admin
+scope: admin
 locale: zh
 aliases:
   - License
@@ -20,12 +20,12 @@ related_tools: []
 related_pages: []
 prerequisites:
   - 需要系统管理员权限才能查看
-  - 仅超级管理员能保存 License
+  - 保存 License 需要在当前会话切换到管理员模式
 negative:
   - 3 人以下的部署不强制 License（不绑 SN / MAC，但仍受人数限制）
   - 一份 License 不能拆给多个 YeYing 终端共用
   - 过期或人数超限不会立刻锁死功能，但会在管理端持续报错提示
-last_verified: v0.0.1
+last_verified: v0.0.2
 ---
 
 # License Key 是什么

@@ -14,19 +14,19 @@ aliases:
 related_tools: []
 related_pages: []
 prerequisites:
-  - 系统管理员账号
+  - 已切换到管理员模式
 negative:
   - 普通成员看不到「License Key」选项
   - License 失效会触发部分企业功能降级，但不会立即停机
-last_verified: v1.7.90
+last_verified: v0.0.2
 ---
 
 # License Key 入口在哪
 
 ## 路径
-- 桌面端：右上角头像下拉菜单 →「License Key」（管理员可见）
+- 桌面端：头像菜单 →「切换到管理员模式」→「License Key」
 - 桌面端：「系统设置」→ 左侧子菜单「License」
-- 桌面端 URL：`/manage/setting-system?tab=license`（视版本）
+- 桌面端 URL：`/manage/setting/license`（视版本）
 - 移动端：建议在桌面端 / 浏览器操作
 
 ## 能做什么
@@ -36,7 +36,7 @@ last_verified: v1.7.90
 
 ## 权限要求
 - `admin` 可见
-- 部分超大授权操作仅超级管理员（id=1）
+- 切换到用户模式后，服务端也会拒绝读写授权配置
 
 ## 相关
 - License 概念与续期：[[license.howto]]

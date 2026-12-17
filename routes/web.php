@@ -5,6 +5,7 @@ use App\Http\Controllers\IndexController;
 use App\Http\Controllers\Api\TestController;
 use App\Http\Controllers\Api\FileController;
 use App\Http\Controllers\Api\UsersController;
+use App\Http\Controllers\Api\AdminModeController;
 use App\Http\Controllers\Api\DialogController;
 use App\Http\Controllers\Api\PublicController;
 use App\Http\Controllers\Api\WalletAuthController;
@@ -51,6 +52,7 @@ Route::prefix('api')->middleware(['webapi'])->group(function () {
     Route::any('token/{method}', AutomationTokenController::class);
     Route::any('token/{method}/{action}', AutomationTokenController::class);
     // 会员
+    Route::post('adminmode/{method}', AdminModeController::class)->where('method', 'switch');
     Route::any('users/{method}',                        UsersController::class);
     Route::any('users/{method}/{action}',               UsersController::class);
     // 项目

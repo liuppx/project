@@ -3,20 +3,23 @@
 # 重置用户密码脚本
 #
 # 使用方法:
-#   ./repassword.sh [账号标识符] [自定义密码]
+#   ./repassword.sh <账号标识符> [自定义密码]
 #
 # 参数说明:
-#   [账号标识符]: 可选，可以是用户ID(纯数字)或邮箱地址。不提供时默认为第一个 identity 包含 admin 的管理员用户
+#   <账号标识符>: 必填，指定用户 ID 或邮箱地址
 #   [自定义密码]: 可选，指定要设置的新密码。不提供时会自动生成随机密码
 #
 # 使用示例:
-#   ./repassword.sh                     # 重置第一个 identity 包含 admin 的管理员用户密码(随机生成)
 #   ./repassword.sh 123                 # 重置ID=123的用户密码(随机生成)
 #   ./repassword.sh user@example.com    # 重置邮箱为user@example.com的用户密码(随机生成)
 #   ./repassword.sh 123 newpass         # 重置ID=123的用户密码为"newpass"
 #   ./repassword.sh user@example.com newpass  # 重置邮箱为user@example.com的用户密码为"newpass"
 #
 
+if [ -z "${1:-}" ]; then
+    echo "请明确指定要重置密码的成员 ID 或邮箱。" >&2
+    exit 1
+fi
 account_identifier=$1
 custom_password=$2
 
@@ -54,37 +57,17 @@ fi
 # OpenSourceDooRuntime::md5s() hashes "password:encrypt" directly.
 md5_password=$(printf '%s:%s' "$new_password" "$new_encrypt" | md5sum | awk '{print $1}')
 
-# 构建查询条件
-if [ -z "$account_identifier" ]; then
-    # 默认查询第一个管理员
-    admin_query=$(echo "SELECT userid FROM ${MYSQL_PREFIX}users WHERE identity LIKE '%,admin,%' ORDER BY userid LIMIT 1;" | mysql_cmd)
-    identifier_value=$(echo "$admin_query" | sed -n '2p')
-
-    if [ -z "$identifier_value" ]; then
-        echo "${RedBG}错误：未找到管理员用户！${Font}"
-        exit 1
-    fi
-
-    where_field="userid"
-    identifier_type="管理员ID"
-else
-    # 检查是否为纯数字（ID）
-    # 使用更兼容的 shell 语法检查是否为纯数字
-    case "$account_identifier" in
-        ''|*[!0-9]*)
-            # 非纯数字，视为邮箱
-            where_field="email"
-            identifier_type="邮箱"
-            identifier_value="$account_identifier"
-            ;;
-        *)
-            # 纯数字，视为ID
-            where_field="userid"
-            identifier_type="ID"
-            identifier_value="$account_identifier"
-            ;;
-    esac
-fi
+identifier_value=$account_identifier
+case "$account_identifier" in
+    *[!0-9]*)
+        where_field="email"
+        identifier_type="邮箱"
+        ;;
+    *)
+        where_field="userid"
+        identifier_type="ID"
+        ;;
+esac
 
 # 构建 WHERE 条件（为邮箱添加引号）
 if [ "$where_field" = "email" ]; then

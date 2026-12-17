@@ -20,7 +20,7 @@ negative:
   - 普通用户没有「解锁」自助按钮，要等冷却或联系管理员
   - 锁定不区分 IP，是按账号锁
   - LDAP 账号锁定可能源自 LDAP 服务器侧，不是 YeYing 锁的
-last_verified: v0.0.1
+last_verified: v0.0.2
 ---
 
 # 账号被锁定 / 频繁报「登录次数过多」
@@ -56,7 +56,7 @@ last_verified: v0.0.1
 - 域账号可能是 LDAP 服务器侧锁了，找公司 IT 解锁
 
 **联系不到管理员**
-- 超级管理员（首位注册用户）可登服务器走 artisan 改库
+- 请联系部署维护者核实可用的正式成员，按 [[role-permission.grant-admin.howto]] 恢复管理入口
 - 普通用户没有兜底，只能等管理员
 
 ## 不支持

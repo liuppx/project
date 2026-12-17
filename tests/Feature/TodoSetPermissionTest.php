@@ -11,7 +11,10 @@ use App\Models\WebSocketDialog;
 use App\Models\WebSocketDialogMsg;
 use App\Models\WebSocketDialogMsgTodo;
 use App\Models\WebSocketDialogUser;
+use App\Module\AdminMode;
 use App\Module\Base;
+use App\Module\Doo;
+use App\Services\RequestContext;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Tests\TestCase;
 
@@ -154,6 +157,12 @@ class TodoSetPermissionTest extends TestCase
 
         // 普通群：管理员既非群主也非成员，仍放行；普通成员仍拒绝
         $userGroup = $this->makeUserGroup($owner->userid, [$member->userid]);
+        $this->assertFalse($userGroup->checkTodoOwnerPermission($admin->userid), '仅有角色不能管理他人待办');
+        $token = User::generateToken($admin, true);
+        RequestContext::begin(request());
+        $this->beforeApplicationDestroyed(fn () => RequestContext::clean());
+        Doo::load($token);
+        AdminMode::switchMode(User::auth(), true);
         $this->assertTrue($userGroup->checkTodoOwnerPermission($admin->userid), '管理员在普通群应放行');
         $this->assertFalse($userGroup->checkTodoOwnerPermission($member->userid), '普通成员仍应拒绝');
 

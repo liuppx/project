@@ -5,6 +5,7 @@ namespace App\Models;
 use App\Module\Base;
 use App\Module\Doo;
 use App\Module\Lock;
+use App\Services\RequestContext;
 use Cache;
 use Carbon\Carbon;
 use DeviceDetector\DeviceDetector;
@@ -17,6 +18,7 @@ use Request;
  * @property int $id
  * @property int|null $userid 会员ID
  * @property string|null $hash TOKEN MD5
+ * @property bool $admin_mode 当前登录会话是否已切换至管理员模式
  * @property string|null $detail 详细信息
  * @property string|null $expired_at 过期时间
  * @property \Illuminate\Support\Carbon|null $created_at
@@ -223,6 +225,20 @@ class UserDevice extends AbstractModel
         return null;
     }
 
+    /** 只使用当前请求认证过的成员和实际登录设备。按成员 ID 重查模型也走同一校验。 */
+    public static function currentSession(User $user, bool $lock = false): ?self
+    {
+        $actor = RequestContext::get('auth');
+        if (!$actor instanceof User || $actor->userid !== $user->userid
+            || request()->attributes->has('access_token_user') || !Doo::userToken() || Doo::userExpired()) {
+            return null;
+        }
+
+        $query = self::whereUserid($user->userid)->whereHash(md5(Doo::userToken()))
+            ->where(fn ($q) => $q->whereNull('expired_at')->orWhere('expired_at', '>', now()));
+        return ($lock ? $query->lockForUpdate() : $query)->first();
+    }
+
     /**
      * 记录设备（添加、更新）
      * @param string|null $token
@@ -230,7 +246,8 @@ class UserDevice extends AbstractModel
      */
     public static function record(string $token = null): ?self
     {
-        if (empty($token)) {
+        $create = !empty($token);
+        if (!$create) {
             $token = Doo::userToken();
             $userid = Doo::userId();
             $expiredAt = Doo::userExpiredAt();
@@ -241,10 +258,14 @@ class UserDevice extends AbstractModel
         }
         $hash = md5($token);
         //
-        return Lock::withLock("userDeviceRecord:{$hash}", function () use ($expiredAt, $userid, $hash, $token) {
-            return AbstractModel::transaction(function () use ($expiredAt, $userid, $hash, $token) {
+        return Lock::withLock("userDeviceRecord:{$hash}", function () use ($expiredAt, $userid, $hash, $create) {
+            return AbstractModel::transaction(function () use ($expiredAt, $userid, $hash, $create) {
                 $row = self::whereHash($hash)->first();
                 if (empty($row)) {
+                    // 资料刷新和编辑设备不得把无设备的接口令牌变成登录会话。
+                    if (!$create) {
+                        return null;
+                    }
                     // 生成一个新的设备记录
                     $row = self::createInstance([
                         'userid' => $userid,
@@ -257,8 +278,8 @@ class UserDevice extends AbstractModel
                     $currentDeviceCount = self::whereUserid($userid)->count();
                     if ($currentDeviceCount > self::$deviceLimit) {
                         $rows = self::whereUserid($userid)->orderBy('id')->take($currentDeviceCount - self::$deviceLimit)->get();
-                        foreach ($rows as $row) {
-                            UserDevice::forget($row);
+                        foreach ($rows as $oldDevice) {
+                            UserDevice::forget($oldDevice);
                         }
                     }
                 }

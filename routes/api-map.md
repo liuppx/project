@@ -2,7 +2,7 @@
 
 > 此文件由 `./cmd artisan doc:api-map` 生成，勿手改。
 
-接口总数：346
+接口总数：347
 
 ## 路由规则
 
@@ -23,6 +23,12 @@ API 使用动态路由（见 `routes/web.php`），URL 段映射为控制器方�
 | api/token/delete | delete() | post | 删除访问令牌 |
 | api/token/rotate | rotate() | post | 轮换访问密钥 |
 | api/token/admin/audits | admin__audits() | get | 获取访问令牌审计 |
+
+## adminmode（AdminModeController）
+
+| URL | 方法名 | HTTP | 说明 |
+| --- | --- | --- | --- |
+| api/adminmode/switch | switch() | post | 切换当前登录会话的管理员模式 |
 
 ## users（UsersController）
 

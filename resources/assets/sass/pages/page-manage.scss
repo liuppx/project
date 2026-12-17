@@ -454,6 +454,12 @@
             text-overflow: ellipsis;
             white-space: nowrap;
         }
+        .admin-mode-label {
+            display: block;
+            font-size: 12px;
+            line-height: 16px;
+            color: $primary-color;
+        }
         .manage-box-arrow {
             display: flex;
             flex-direction: column;

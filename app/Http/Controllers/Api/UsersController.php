@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Exceptions\ApiException;
 use Arr;
 use Cache;
 use Captcha;
@@ -10,6 +11,7 @@ use Carbon\Carbon;
 use App\Module\Doo;
 use App\Models\File;
 use App\Models\User;
+use App\Module\AdminMode;
 use App\Module\Base;
 use App\Module\Timer;
 use App\Ldap\LdapUser;
@@ -162,7 +164,7 @@ class UsersController extends AbstractController
         ];
         $user->updateInstance($array);
         $user->save();
-        User::generateToken($user);
+        User::generateToken($user, true);
         LdapUser::userSync($user, $password);
         //
         if (!Project::withTrashed()->whereUserid($user->userid)->wherePersonal(1)->exists()) {
@@ -173,7 +175,7 @@ class UsersController extends AbstractController
             ], $user->userid);
         }
         //
-        return Base::retSuccess($type == 'reg' ? "注册成功" : "登录成功", $user);
+        return Base::retSuccess($type == 'reg' ? "注册成功" : "登录成功", AdminMode::profile($user));
     }
 
     /**
@@ -205,6 +207,9 @@ class UsersController extends AbstractController
         //
         if ($type === 'login') {
             $user = User::auth();
+            if (!UserDevice::currentSession($user)) {
+                return Base::retError('权限不足');
+            }
             Cache::put($key, $user->userid, Carbon::now()->addSeconds(30));
             return Base::retSuccess("扫码成功");
         }
@@ -220,8 +225,8 @@ class UsersController extends AbstractController
             ];
             $user->updateInstance($array);
             $user->save();
-            User::generateToken($user);
-            return Base::retSuccess("success", $user);
+            User::generateToken($user, true);
+            return Base::retSuccess("success", AdminMode::profile($user));
         }
         //
         return Base::retError("No identity");
@@ -331,7 +336,7 @@ class UsersController extends AbstractController
         if (Request::input('refresh') && $expiredAtCarbon) {
             $tokenValidDays = max(1, intval(Base::settingFind('system', 'token_valid_days', 30)));
             $refreshThresholdDays = ceil($tokenValidDays / 3);
-            if ($expiredAtCarbon->isBefore(Carbon::now()->addDays($refreshThresholdDays))) {
+            if ($expiredAtCarbon->isBefore(Carbon::now()->addDays($refreshThresholdDays)) && UserDevice::currentSession($user)) {
                 $data['token'] = User::generateToken($user, true);
             }
         }
@@ -372,6 +377,8 @@ class UsersController extends AbstractController
     {
         "userid": 1,
         "identity": [ ],
+        "can_switch_admin": false,
+        "admin_mode": false,
         "department": [ ],
         "az": "",
         "email": "admin@admin.com",
@@ -398,13 +405,13 @@ class UsersController extends AbstractController
                 $tokenValidDays = max(1, intval(Base::settingFind('system', 'token_valid_days', 30)));
                 $refreshThresholdDays = ceil($tokenValidDays / 3);
                 if (Carbon::parse($expiredAt)->isBefore(Carbon::now()->addDays($refreshThresholdDays))) {
-                    $refreshToken = true;
+                    $refreshToken = UserDevice::currentSession($user) !== null;
                 }
             }
         }
         User::generateToken($user, $refreshToken);
         //
-        $data = $user->toArray();
+        $data = AdminMode::profile($user);
         $data['nickname_original'] = $user->getRawOriginal('nickname');
         $data['department_name'] = $user->getDepartmentName();
         $data['department_owner'] = UserDepartment::where('parent_id',0)->where('owner_userid', $user->userid)->exists(); // 适用默认部门下第1级负责人才能添加部门OKR
@@ -595,7 +602,7 @@ class UsersController extends AbstractController
         User::generateToken($user);
         LdapUser::userUpdate($user->email, $upLdap);
         //
-        return Base::retSuccess('修改成功', $user);
+        return Base::retSuccess('修改成功', AdminMode::profile($user));
     }
 
     /**
@@ -636,7 +643,7 @@ class UsersController extends AbstractController
         $user->save();
         User::generateToken($user);
         LdapUser::userUpdate($user->email, ['userPassword' => $newpass]);
-        return Base::retSuccess('修改成功', $user);
+        return Base::retSuccess('修改成功', AdminMode::profile($user));
     }
 
     /**
@@ -763,7 +770,8 @@ class UsersController extends AbstractController
             $list = $builder->orderBy('userid')->take(Base::getPaginate(100, 10, 'take'))->get();
         }
         //
-        $list->transform(function (User $userInfo) use ($user, $state, $withDepartment) {
+        $isAdmin = $user->isAdmin();
+        $list->transform(function (User $userInfo) use ($isAdmin, $state, $withDepartment) {
             $tags = [];
             $dep = $userInfo->getDepartmentName();
             $dep = array_values(array_filter(explode(",", $dep), function($item) {
@@ -772,8 +780,8 @@ class UsersController extends AbstractController
             if ($dep) {
                 $tags[] = preg_replace("/\(M\)$/", "", trim($dep[0])) . Doo::translate("负责人");
             }
-            if ($user->isAdmin()) {
-                if ($userInfo->isAdmin()) {
+            if ($isAdmin) {
+                if ($userInfo->hasAdminRole()) {
                     $tags[] = Doo::translate("系统管理员");
                 }
                 if ($userInfo->isTemp()) {
@@ -1095,8 +1103,8 @@ class UsersController extends AbstractController
      *
      * @apiParam {Number} userid                会员ID
      * @apiParam {String} [type]                操作
-     * - setadmin             设为管理员
-     * - clearadmin           取消管理员
+     * - setadmin             授予其他正式成员系统管理员角色，需本人切换后生效
+     * - clearadmin           撤销其他成员的管理员角色，清除全部会话的管理员模式
      * - settemp              设为临时帐号
      * - cleartemp            取消临时身份（取消临时帐号）
      * - setverity            标记邮箱为已认证
@@ -1143,15 +1151,9 @@ class UsersController extends AbstractController
         $transferUser = null;
         switch ($type) {
             case 'setadmin':
-                $msg = '设置成功';
-                $upArray['identity'] = array_diff($userInfo->identity, ['admin']);
-                $upArray['identity'][] = 'admin';
-                break;
-
             case 'clearadmin':
-                $msg = '取消成功';
-                $upArray['identity'] = array_diff($userInfo->identity, ['admin']);
-                break;
+                AdminMode::assign($user, $userid, $type === 'setadmin');
+                return Base::retSuccess($type === 'setadmin' ? '设置成功' : '取消成功', ['userid' => $userid]);
 
             case 'settemp':
                 $msg = '设置成功';
@@ -1314,8 +1316,20 @@ class UsersController extends AbstractController
         }
         if ($upArray) {
             AbstractModel::transaction(function() use ($upLdap, $user, $type, $upArray, $userInfo, $transferUser) {
-                $exitIds = array_diff($userInfo->department, Base::explodeInt($upArray['department']));
-                $joinIds = array_diff(Base::explodeInt($upArray['department']), $userInfo->department);
+                if (isset($upArray['identity'])) {
+                    $locked = User::whereUserid($userInfo->userid)->lockForUpdate()->first();
+                    if (!$locked || $locked->identity !== $userInfo->identity) {
+                        throw new ApiException('成员身份已变更，请刷新后重试');
+                    }
+                    if (in_array($type, ['settemp', 'setdisable'], true) && in_array('admin', $locked->identity, true)) {
+                        throw new ApiException('请先由其他管理员取消该成员的管理员角色');
+                    }
+                }
+                if ($type === 'department') {
+                    $departments = Base::explodeInt($upArray['department']);
+                    $exitIds = array_diff($userInfo->department, $departments);
+                    $joinIds = array_diff($departments, $userInfo->department);
+                }
                 $userInfo->updateInstance($upArray);
                 $userInfo->save();
                 LdapUser::userUpdate($userInfo->email, $upLdap);
@@ -1504,7 +1518,7 @@ class UsersController extends AbstractController
         $user->save();
         User::generateToken($user, true);
 
-        return Base::retSuccess('绑定邮箱成功', $user);
+        return Base::retSuccess('绑定邮箱成功', AdminMode::profile($user));
     }
 
     /**
@@ -2107,7 +2121,7 @@ class UsersController extends AbstractController
         $user->email = $newEmail;
         $user->save();
         User::generateToken($user);
-        return Base::retSuccess('修改成功', $user);
+        return Base::retSuccess('修改成功', AdminMode::profile($user));
     }
 
     /**

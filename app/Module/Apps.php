@@ -295,7 +295,7 @@ class Apps
                 'id' => (string) $user->userid,
                 'email' => (string) $user->email,
                 'name' => (string) $user->nickname,
-                'role' => $user->isAdmin() ? 'admin' : 'normal',
+                'role' => $user->hasAdminRole() ? 'admin' : 'normal',
                 'tel' => (string) ($user->tel ?? ''),
                 'profession' => (string) ($user->profession ?? ''),
                 'birthday' => $user->birthday ? (string) $user->birthday : '',

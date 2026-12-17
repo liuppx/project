@@ -6,14 +6,13 @@ root_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
   cat <<'EOF'
 使用方法:
-  ./cmd repassword [账号标识符] [自定义密码]
+  ./cmd repassword <账号标识符> [自定义密码]
 
 参数说明:
-  [账号标识符]: 可选，可以是用户ID(纯数字)或邮箱地址。不提供时默认为第一个 identity 包含 admin 的管理员用户
+  <账号标识符>: 必填，指定用户 ID 或邮箱地址
   [自定义密码]: 可选，指定要设置的新密码。不提供时会自动生成随机密码
 
 使用示例:
-  ./cmd repassword
   ./cmd repassword 123
   ./cmd repassword user@example.com
   ./cmd repassword 123 newpass
@@ -25,6 +24,11 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
   如需指定容器，可设置 MYSQL_CONTAINER=mysql。
 EOF
   exit 0
+fi
+
+if [[ -z "${1:-}" ]]; then
+  echo "请明确指定要重置密码的成员 ID 或邮箱。" >&2
+  exit 1
 fi
 
 [[ -f "$root_dir/.env" ]] || { echo "缺少 $root_dir/.env，请先配置数据库连接。" >&2; exit 1; }

@@ -13,19 +13,19 @@ aliases:
 related_tools: []
 related_pages: []
 prerequisites:
-  - 当前账号必须是系统管理员（identity 含 admin）
+  - 已切换到管理员模式
 negative:
   - 普通成员菜单中没有该项
-  - 部分子项（License）仅超级管理员可改
+  - 用户模式无法管理 License
   - 移动端通常不展示系统设置入口
-last_verified: v1.7.90
+last_verified: v0.0.2
 ---
 
 # 系统设置入口在哪
 
 ## 路径
-- 桌面端：右上角头像下拉菜单 →「系统设置」（管理员可见）
-- 桌面端 URL：`/manage/setting-system`
+- 桌面端：头像菜单 →「切换到管理员模式」→「系统设置」
+- 桌面端 URL：`/manage/setting/system`
 - 桌面端快捷键：无直达
 - 移动端：通常不显示，建议在桌面端 / 浏览器操作
 
@@ -36,7 +36,7 @@ last_verified: v1.7.90
 
 ## 权限要求
 - `admin` 才能看到入口
-- 部分项要超级管理员（id=1）
+- 头像菜单切换到管理员模式后可进入，项目负责人不会自动获得此权限
 
 ## 相关
 - 系统设置详细子菜单：[[system-setting.entry.menu-map]]

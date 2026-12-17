@@ -104,7 +104,7 @@ export default {
             // 处理用户身份信息
             if (paramUser.userid > 0 && paramUser.token) {
                 const userInfo = await $A.IDBJson('userInfo')
-                await $A.IDBSet("userInfo", Object.assign(userInfo, paramUser));
+                await $A.IDBSet("userInfo", Object.assign(userInfo, paramUser, {can_switch_admin: false, admin_mode: false}));
             }
 
             // 清理缓存、读取缓存
@@ -680,15 +680,20 @@ export default {
 
     /**
      * 获取/更新会员信息
+     * @param state
      * @param dispatch
      * @returns {Promise<unknown>}
      */
-    getUserInfo({dispatch}) {
+    getUserInfo({state, dispatch}) {
+        const session = state.userInfo;
         return new Promise(function (resolve, reject) {
             dispatch("call", {
                 url: 'users/info',
             }).then(result => {
-                dispatch("saveUserInfo", result.data);
+                // 切换模式或登录账号后，丢弃旧请求返回的个人资料。
+                if (state.userInfo === session) {
+                    dispatch("saveUserInfo", result.data);
+                }
                 resolve(result)
             }).catch(e => {
                 console.warn(e);
@@ -770,11 +775,11 @@ export default {
             state.userInfo = userInfo;
             state.userId = userInfo.userid;
             state.userToken = userInfo.token;
-            state.userIsAdmin = $A.inArray('admin', userInfo.identity);
+            state.userIsAdmin = userInfo.admin_mode === true;
             if ($A.isSubElectron || ($A.isEEUIApp && !state.isFirstPage)) {
                 // 子窗口（Electron）、不是第一个页面（App） 不保存
             } else {
-                await $A.IDBSet("userInfo", state.userInfo);
+                await $A.IDBSet("userInfo", {...state.userInfo, admin_mode: false});
             }
             //
             $A.eeuiAppSendMessage({
@@ -1223,7 +1228,8 @@ export default {
             if (state.userInfo.userid) {
                 state.userId = state.userInfo.userid = $A.runNum(state.userInfo.userid);
                 state.userToken = state.userInfo.token;
-                state.userIsAdmin = $A.inArray("admin", state.userInfo.identity);
+                // 缓存只恢复会话，管理员模式以本次 users/info 为准。
+                state.userIsAdmin = false;
             }
 
             // 处理 ServerUrl

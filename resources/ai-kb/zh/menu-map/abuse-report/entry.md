@@ -18,7 +18,7 @@ prerequisites:
 negative:
   - 普通成员只看得到「举报」提交入口，看不到管理后台
   - 移动端同样在「应用 → 管理员」分组下
-last_verified: v1.7.90
+last_verified: v0.0.2
 ---
 
 # 举报管理入口在哪
@@ -30,13 +30,13 @@ last_verified: v1.7.90
 
 ## 权限要求
 卡片在 `pages/manage/application.vue` 中声明为 `{type: 'admin', value: 'complaint', show: this.userIsAdmin}`。
-- 必须是系统管理员（identity 含 `admin`）
+- 必须在当前会话切换到管理员模式
 - 后端 `api/complaint/lists` 和 `api/complaint/action` 也会用 `User::auth('admin')` 二次校验
-- 超级管理员（id=1）自然有权限
+- 切换到用户模式后管理入口收起
 
 ## 找不到怎么办
-- 个人头像下拉菜单顶部如果没有显示「系统管理员」徽标，说明账号无权限
-- 联系超级管理员到「团队管理」把账号 identity 加上 `admin`
+- 查看头像菜单是否有「切换到管理员模式」
+- 请系统管理员在「团队管理」授权，再从头像菜单切换到管理员模式
 - 刷新页面后「举报管理」会出现在「管理员」分组
 
 ## 用户侧举报入口

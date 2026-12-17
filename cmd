@@ -93,7 +93,6 @@ msg() {
             "终止卸载。") out="Uninstall aborted." ;;
             "卸载完成") out="Uninstall complete" ;;
             "修改成功") out="Changed successfully" ;;
-            "确保管理员账号") out="Ensure administrator account" ;;
         esac
     fi
     # 动态值：依次把 (*) 替换为参数
@@ -630,8 +629,8 @@ Project 管理脚本
   url <地址>                  修改访问地址
   env <键> <值>               设置环境变量
   debug [true|false]          切换调试模式
-  ensure-admin [参数]          确保存在管理员账号
-  repassword [用户名]         重置数据库密码
+  ensure-admin [参数]          查看管理员或指定已有成员
+  repassword <成员ID或邮箱>    重置指定成员密码
 
 🚀 开发构建:
   serve, dev                  启动开发模式
@@ -662,7 +661,7 @@ Project 管理脚本
   ./cmd install --port 8080   安装并指定端口 8080
   ./cmd update --branch dev   切换到 dev 分支并更新
   ./cmd mysql backup          备份数据库
-  ./cmd ensure-admin          创建或修复默认管理员
+  ./cmd ensure-admin --userid=123  授予已有成员管理员角色
   ./cmd artisan migrate       执行数据库迁移
   ./cmd local-install         初始化本机开发环境
 EOF
@@ -682,8 +681,8 @@ Usage: ./cmd <command> [options]
   url <address>               Change access URL
   env <key> <value>           Set environment variable
   debug [true|false]          Toggle debug mode
-  ensure-admin [options]      Ensure an administrator account exists
-  repassword [username]       Reset database password
+  ensure-admin [options]      List administrators or grant the role to a member
+  repassword <id or email>    Reset the selected member password
 
 🚀 Build:
   serve, dev                  Start dev mode
@@ -714,7 +713,7 @@ Examples:
   ./cmd install --port 8080   Install on port 8080
   ./cmd update --branch dev   Switch to dev branch and update
   ./cmd mysql backup          Back up database
-  ./cmd ensure-admin          Create or repair the default administrator
+  ./cmd ensure-admin --userid=123  Grant the role to an existing member
   ./cmd artisan migrate       Run database migration
   ./cmd local-install         Prepare local dev mode
 EOF
@@ -848,7 +847,7 @@ handle_install() {
 
     success "$(msg '安装完成')"
     echo -e "$(msg '地址'): http://${GreenBG}127.0.0.1:$(env_get APP_PORT)${Font}"
-    container_exec mysql "sh /etc/mysql/repassword.sh"
+    echo "./cmd ensure-admin --userid=ID"
 }
 
 # 更新函数

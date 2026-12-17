@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Models\User;
 use App\Models\UserWallet;
+use App\Module\AdminMode;
 use App\Module\Base;
 use App\Services\Wallet\IdentityCredentialVerifier;
 use Carbon\Carbon;
@@ -330,7 +331,7 @@ class PassportController extends AbstractController
         $user->save();
         User::generateToken($user, true);
 
-        return Base::retSuccess('success', $user);
+        return Base::retSuccess('success', AdminMode::profile($user));
     }
 
     private function upsertWalletIdentity(string $did, string $address): UserWallet

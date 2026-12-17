@@ -545,14 +545,15 @@ export default {
                                 command: 'openDialog',
                             },
                         }, [h('div', this.$L('打开会话窗口'))]));
-                        if (identity.includes('admin')) {
+                        const hasRole = identity.includes('admin');
+                        if (hasRole && params.row.userid !== this.userId) {
                             dropdownItems.push(h('EDropdownItem', {
                                 props: {
                                     command: 'clearadmin',
                                     divided: true
                                 },
                             }, [h('div', this.$L('取消管理员'))]));
-                        } else {
+                        } else if (!hasRole && !identity.includes('temp') && !identity.includes('disable') && !params.row.disable_at && !params.row.bot) {
                             dropdownItems.push(h('EDropdownItem', {
                                 props: {
                                     command: 'setadmin',
@@ -566,7 +567,7 @@ export default {
                                     command: 'cleartemp',
                                 },
                             }, [h('div', this.$L('取消临时身份'))]));
-                        } else {
+                        } else if (!hasRole) {
                             dropdownItems.push(h('EDropdownItem', {
                                 props: {
                                     command: 'settemp',
@@ -604,7 +605,7 @@ export default {
                                     color: 'red'
                                 }
                             }, [h('div', this.$L('恢复帐号（已离职）'))]));
-                        } else {
+                        } else if (!hasRole) {
                             dropdownItems.push(h('EDropdownItem', {
                                 props: {
                                     command: 'setdisable',
@@ -616,7 +617,7 @@ export default {
                             }, [h('div', this.$L('操作离职'))]));
                         }
 
-                        dropdownItems.push(h('EDropdownItem', {
+                        if (!hasRole) dropdownItems.push(h('EDropdownItem', {
                             props: {
                                 command: 'delete',
                             },
@@ -925,7 +926,8 @@ export default {
 
                 case 'setadmin':
                     $A.modalConfirm({
-                        content: `你确定将【ID:${row.userid}, ${row.nickname}】设为管理员吗？`,
+                        language: false,
+                        content: this.$L('将成员 ID (*) 设为管理员？该成员可自行切换到管理员模式。', row.userid),
                         loading: true,
                         onOk: () => {
                             return this.operationUser({
@@ -938,7 +940,8 @@ export default {
 
                 case 'clearadmin':
                     $A.modalConfirm({
-                        content: `你确定取消【ID:${row.userid}, ${row.nickname}】管理员身份吗？`,
+                        language: false,
+                        content: this.$L('取消成员 ID (*) 的管理员角色？该成员所有会话的管理权限将立即失效。', row.userid),
                         loading: true,
                         onOk: () => {
                             return this.operationUser({
@@ -1072,6 +1075,7 @@ export default {
                 }
                 this.$store.dispatch("call", {
                     url: 'users/operation',
+                    method: 'post',
                     data: submitData,
                 }).then(({msg}) => {
                     $A.messageSuccess(msg);

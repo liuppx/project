@@ -15,11 +15,11 @@ aliases:
 related_tools: []
 related_pages: []
 prerequisites:
-  - 当前账号必须是系统管理员（identity 含 admin）
+  - 已切换到管理员模式
 negative:
   - 普通用户没有「系统设置」入口，左侧栏看不到
   - 部分子项（如 LDAP / License）需要进一步的权限或环境支持
-last_verified: v1.7.90
+last_verified: v0.0.2
 ---
 
 # 系统设置入口
@@ -48,7 +48,7 @@ last_verified: v1.7.90
 
 ## 权限要求
 - 需要 `admin` 身份才能进入
-- 部分服务（License）仅超管可改
+- 查看和保存 License 需要管理员模式
 
 ## 不支持
 - 普通成员（end-user）无入口
