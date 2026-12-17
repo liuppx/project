@@ -95,7 +95,7 @@ class DocApiMap extends Command
         $rows = [];
         foreach (Route::getRoutes() as $route) {
             $uri = $route->uri();
-            if (!preg_match('/^api\/project\/(?:templates\/\{method}|gates\/(?:lists|save|decide))$/', $uri)) {
+            if (!str_starts_with($uri, 'api/project/') || preg_match('/^api\/project\/\{method}/', $uri)) {
                 continue;
             }
             $action = $route->getAction('controller');
@@ -104,7 +104,7 @@ class DocApiMap extends Command
                 continue;
             }
             $reflection = new ReflectionClass($class);
-            $methodNames = $uri === 'api/project/templates/{method}'
+            $methodNames = str_contains($uri, '{method}')
                 ? array_map(fn (ReflectionMethod $method) => $method->getName(), array_filter(
                     $reflection->getMethods(ReflectionMethod::IS_PUBLIC),
                     fn (ReflectionMethod $method) => $method->getDeclaringClass()->getName() === $class
@@ -114,15 +114,19 @@ class DocApiMap extends Command
                 : [(string) ($route->defaults['method'] ?? basename($uri))];
 
             foreach ($methodNames as $methodName) {
+                if (isset($route->wheres['method']) && !preg_match('~^(?:' . $route->wheres['method'] . ')$~D', $methodName)) {
+                    continue;
+                }
                 if (!$reflection->hasMethod($methodName)) {
                     continue;
                 }
                 $method = $reflection->getMethod($methodName);
                 [$http, $title] = $this->parseApiDoc($method);
-                $http = $http === 'any' ? strtolower($route->methods()[0]) : $http;
+                $http = $http === 'any' || !in_array($http, array_map('strtolower', $route->methods()), true)
+                    ? strtolower($route->methods()[0]) : $http;
                 $rows[] = [
                     'url' => str_replace('{method}', $methodName, $uri),
-                    'method' => $methodName . '()',
+                    'method' => class_basename($class) . '::' . $methodName . '()',
                     'http' => $http,
                     'title' => $title,
                 ];
@@ -154,7 +158,7 @@ class DocApiMap extends Command
         return <<<MD
             # API 路由对照表
 
-            > 此文件由 `php artisan doc:api-map` 生成，勿手改。
+            > 此文件由 `./cmd artisan doc:api-map` 生成，勿手改。
 
             接口总数：{$total}
 
@@ -164,7 +168,8 @@ class DocApiMap extends Command
 
             - `api/{controller}/{method}` → `{method}()`，如 `api/project/lists` → `ProjectController::lists()`
             - `api/{controller}/{method}/{action}` → `{method}__{action}()`（双下划线连接），如 `api/project/invite/join` → `ProjectController::invite__join()`
-            - 路由最多两段，方法名最多一个双下划线
+            - 动态路由的方法名最多一个双下划线
+            - 自动化项目等显式路由按专用控制器注册，以下对照同时包含这些入口
 
 
             MD;

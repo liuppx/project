@@ -204,6 +204,9 @@ class AutomationTokenService
             $projectId = self::standardRequestProjectId($request);
             if ($projectId > 0) {
                 self::authorizeProjectMembership($token, $projectId, $request);
+                if (in_array($resource, ['project/task/move', 'project/task/copy'], true) && intval($request->input('project_id')) > 0) {
+                    self::authorizeProjectMembership($token, intval($request->input('project_id')), $request);
+                }
                 return;
             }
         }
@@ -276,12 +279,16 @@ class AutomationTokenService
     private static function standardRequestProjectId(Request $request): int
     {
         $projectId = intval($request->input('project_id'));
-        if ($projectId > 0) {
-            return $projectId;
-        }
         $taskId = intval($request->input('task_id'));
         if ($taskId > 0) {
-            return intval(ProjectTask::whereId($taskId)->value('project_id'));
+            $actualId = intval(ProjectTask::whereId($taskId)->value('project_id'));
+            if (!$actualId || ($projectId > 0 && $actualId !== $projectId && !in_array(trim($request->path(), '/'), ['api/project/task/move', 'api/project/task/copy'], true))) {
+                throw new ApiException('任务与项目范围不匹配');
+            }
+            return $actualId;
+        }
+        if ($projectId > 0) {
+            return $projectId;
         }
         $fileId = intval($request->input('file_id'));
         if ($fileId > 0) {

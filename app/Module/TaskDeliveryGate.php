@@ -16,6 +16,10 @@ class TaskDeliveryGate
     {
         return AbstractModel::transaction(function () use ($task, $userid, $kind, $reviewer, $revision) {
             $locked = ProjectTask::whereId($task->id)->lockForUpdate()->firstOrFail();
+            $managed = \App\Models\ProjectTaskAutomation::whereTaskId($locked->id)->exists();
+            if ($managed) {
+                TaskAutomation::requireHuman();
+            }
             if ($locked->complete_at || $locked->archived_at) {
                 throw new ApiException('请先重新打开任务再配置关卡');
             }
@@ -39,6 +43,9 @@ class TaskDeliveryGate
                 'decided_by' => null,
                 'decided_at' => null,
             ];
+            if ($managed) {
+                $gates[$kind]['managed'] = true;
+            }
             $locked->delivery_gates = $gates;
             $locked->save();
             $locked->addLog('配置任务确认关卡', ['gate_kind' => $kind, 'gate' => $gates[$kind]], $userid);
@@ -48,6 +55,7 @@ class TaskDeliveryGate
 
     public static function decide(ProjectTask $task, int $userid, string $kind, int $revision, string $status, string $evidence): array
     {
+        TaskAutomation::requireHuman();
         return AbstractModel::transaction(function () use ($task, $userid, $kind, $revision, $status, $evidence) {
             $locked = ProjectTask::whereId($task->id)->lockForUpdate()->firstOrFail();
             $gates = $locked->delivery_gates ?: [];
@@ -66,6 +74,11 @@ class TaskDeliveryGate
             if (!in_array($status, ['approved', 'rejected'], true) || $evidence === '' || mb_strlen($evidence) > 10000) {
                 throw new ApiException('请填写关卡结论和证据');
             }
+            if ($status === 'approved' && $kind === 'acceptance' && ($record = \App\Models\ProjectTaskAutomation::whereTaskId($locked->id)->first())) {
+                if (TaskAutomation::missingEvidence($record) || \App\Models\ProjectFlowItem::find($locked->flow_item_id)?->workflow_key !== 'acceptance') {
+                    throw new ApiException('请等待可信证据齐全并进入待验收后确认');
+                }
+            }
             $gates[$kind] = array_merge($gate, [
                 'revision' => $revision + 1,
                 'status' => $status,
@@ -76,12 +89,17 @@ class TaskDeliveryGate
             $locked->delivery_gates = $gates;
             $locked->save();
             $locked->addLog('记录任务关卡结论', ['gate_kind' => $kind, 'gate' => $gates[$kind]], $userid);
+            if (\App\Models\ProjectTaskAutomation::whereTaskId($locked->id)->exists()) {
+                TaskAutomation::event($locked, 'gate.decided', ['kind' => $kind, 'gate' => $gates[$kind]]);
+                TaskDeliveryEvidence::reconcile($locked);
+            }
             return $gates;
         });
     }
 
     public static function assertReady(ProjectTask $task, ?ProjectFlowItem $target = null): void
     {
+        TaskAutomation::assertReady($task, $target);
         $gates = $task->delivery_gates ?: [];
         if (in_array($target?->gate_role, ['cancelled', 'blocked', 'review'], true)
             || (!$target?->gate_role && $target?->name === '已取消') || $target?->status === 'start') {
@@ -99,7 +117,7 @@ class TaskDeliveryGate
     {
         $gates = $task->delivery_gates ?: [];
         foreach ($kinds as $kind) {
-            if (isset($gates[$kind]) && $gates[$kind]['status'] === 'approved') {
+            if (isset($gates[$kind]) && ($gates[$kind]['status'] !== 'pending' || !empty($gates[$kind]['managed']))) {
                 $previous = $gates[$kind];
                 $gates[$kind] = array_merge($previous, [
                     'revision' => $previous['revision'] + 1,

@@ -49,6 +49,7 @@ use App\Models\UserDepartment;
 use App\Services\PersistentStorage;
 use App\Services\AutomationTokenService;
 use App\Module\AiTaskSuggestion;
+use App\Module\ProjectAutomation;
 use App\Observers\ProjectTaskObserver;
 
 /**
@@ -346,6 +347,9 @@ class ProjectController extends AbstractController
         }
         //
         $project = Project::userProject($project_id, true, true);
+        if ($project->name != $name || $project->desc != $desc) {
+            ProjectAutomation::assertLegacyEditable($project);
+        }
         AbstractModel::transaction(function () use ($archive_days, $archive_method, $ai_auto_analyze, $task_template_share, $department_owner_view, $desc, $name, $project) {
             if ($project->name != $name) {
                 $project->addLog("修改项目名称", [
@@ -827,6 +831,7 @@ class ProjectController extends AbstractController
         $project = Project::userProject($project_id);
         //
         if ($only_column) {
+            ProjectAutomation::assertLegacyEditable($project);
             //
             ProjectPermission::userTaskPermission($project, ProjectPermission::TASK_LIST_SORT);
             // 排序列表
@@ -840,6 +845,8 @@ class ProjectController extends AbstractController
                 $index++;
             }
             $project->addLog("调整列表排序");
+        } elseif ($project->automation_config_id) {
+            \App\Module\TaskAutomation::sortTasks($project, $sort);
         } else {
             // 排序任务
             foreach ($sort as $item) {
@@ -1052,6 +1059,7 @@ class ProjectController extends AbstractController
         $project = Project::userProject($project_id);
         //
         ProjectPermission::userTaskPermission($project, ProjectPermission::TASK_LIST_ADD);
+        ProjectAutomation::assertLegacyEditable($project);
         //
         if (empty($name)) {
             return Base::retError('列表名称不能为空');
@@ -1105,6 +1113,9 @@ class ProjectController extends AbstractController
         $project = Project::userProject($column->project_id);
         //
         ProjectPermission::userTaskPermission($project, ProjectPermission::TASK_LIST_UPDATE);
+        if (Arr::exists($data, 'name') && $column->name != $data['name']) {
+            ProjectAutomation::assertLegacyEditable($project);
+        }
         //
         if (Arr::exists($data, 'name') && $column->name != $data['name']) {
             $column->addLog("修改列表名称：{$column->name} => {$data['name']}");
@@ -1147,6 +1158,7 @@ class ProjectController extends AbstractController
         $project = Project::userProject($column->project_id);
         //
         ProjectPermission::userTaskPermission($project, ProjectPermission::TASK_LIST_REMOVE);
+        ProjectAutomation::assertLegacyEditable($project);
         //
         $column->deleteColumn();
         return Base::retSuccess('删除成功', ['id' => $column->id]);
@@ -2739,9 +2751,10 @@ class ProjectController extends AbstractController
                 $column = ProjectColumn::whereProjectId($project->id)->whereName($column_id)->first();
             }
         } else {
-            $column = ProjectColumn::whereProjectId($project->id)->orderBy('id')->first();
+            $column = ProjectColumn::whereProjectId($project->id)->orderBy('sort')->orderBy('id')->first();
         }
         if (empty($column)) {
+            ProjectAutomation::assertLegacyEditable($project);
             $column = ProjectColumn::createInstance([
                 'project_id' => $project->id,
                 'name' => $column_id ?: 'Default',
@@ -3487,6 +3500,7 @@ class ProjectController extends AbstractController
         //
         $project = Project::userProject($project_id);
         ProjectPermission::userTaskPermission($project, ProjectPermission::TASK_ADD);
+        ProjectAutomation::assertTaskTransfer($sourceProject, $project, true);
         //
         $column = ProjectColumn::whereProjectId($project->id)->whereId($column_id)->first();
         if (empty($column)) {
@@ -3523,6 +3537,7 @@ class ProjectController extends AbstractController
         $assist = array_values(array_diff(array_intersect($assist, $projectUserIds), $owner));
         //
         $newTask = AbstractModel::transaction(function () use ($task, $project, $column, $flowItem, $owner, $assist, $completed) {
+            ProjectAutomation::lockTaskColumn((int) $project->id, (int) $column->id);
             /** @var ProjectTask $task */
             $copy = $task->copyTask();
             $copy->project_id = $project->id;
@@ -3680,6 +3695,9 @@ class ProjectController extends AbstractController
         $project_id = intval(Request::input('project_id'));
         //
         $project = Project::userProject($project_id, true, true);
+        if ($project->automation_config_id) {
+            throw new ApiException('此项目的工作流由 Agent 维护，请提交目标变更');
+        }
         //
         return AbstractModel::transaction(function() use ($project) {
             ProjectFlow::whereProjectId($project->id)->chunk(100, function($list) {

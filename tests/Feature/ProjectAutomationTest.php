@@ -1,0 +1,716 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Exceptions\ApiException;
+use App\Http\Controllers\Api\ProjectController;
+use App\Models\AutomationToken;
+use App\Models\Project;
+use App\Models\ProjectAgentRun;
+use App\Models\ProjectAutomationVersion;
+use App\Models\ProjectColumn;
+use App\Models\ProjectDeliveryEvidence;
+use App\Models\ProjectFlowItem;
+use App\Models\ProjectLifecycleEvent;
+use App\Models\ProjectTask;
+use App\Models\ProjectTaskAutomation;
+use App\Models\User;
+use App\Module\ProjectAutomation;
+use App\Module\ProjectAutomationReconciler;
+use App\Module\ProjectAutomationSchema;
+use App\Module\TaskAgentExecution;
+use App\Module\TaskAutomation;
+use App\Module\TaskDeliveryEvidence;
+use App\Module\TaskDeliveryGate;
+use App\Services\AutomationTokenService;
+use App\Services\RequestContext;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Tests\Support\ProjectDeliveryDatabase;
+use Tests\TestCase;
+
+class ProjectAutomationTest extends TestCase
+{
+    use ProjectDeliveryDatabase;
+
+    private function configuration(array $changes = []): array
+    {
+        return array_replace(['name' => '自动化测试', 'goal' => '验证自动化协作与交付流程', 'description' => '',
+            'repository' => 'yeying-community/project', 'mode' => 'continuous', 'columns' => ['研发'],
+            'milestones' => ['首轮交付'], 'acceptance' => ['通过静态检查']], $changes);
+    }
+
+    private function managed(string $state = 'triage'): ProjectTask
+    {
+        $version = ProjectAutomationVersion::createInstance(['project_id' => 1, 'base_version' => 0, 'created_by' => 1,
+            'status' => 'applied', 'configuration' => $this->configuration(), 'provenance' => ['source' => 'test']]);
+        $version->save();
+        DB::table('projects')->where('id', 1)->update(['automation_config_id' => $version->id]);
+        DB::table('project_flow_items')->delete();
+        $ids = array_combine(array_keys(ProjectAutomationSchema::STATES), range(10, 17));
+        foreach (ProjectAutomationSchema::workflow($ids) as $node) {
+            $node['turns'] = json_encode($node['turns']);
+            $node['userids'] = json_encode($node['userids']);
+            DB::table('project_flow_items')->insert($node + ['project_id' => 1, 'flow_id' => 1]);
+        }
+        $this->setState($state);
+        $task = ProjectTask::findOrFail(1);
+        TaskAutomation::initialize($task);
+        return $task->fresh();
+    }
+
+    private function setState(string $state): void
+    {
+        $node = ProjectFlowItem::where('workflow_key', $state)->firstOrFail();
+        DB::table('project_tasks')->where('id', 1)->update(['flow_item_id' => $node->id,
+            'flow_item_name' => ProjectTask::formatFlowItemName($node), 'complete_at' => $node->status === 'end' ? now() : null]);
+    }
+
+    private function agent(): AutomationToken
+    {
+        $token = AutomationToken::fillInstance(['id' => 5, 'userid' => 2, 'project_ids' => [1]]);
+        request()->attributes->set('automation_token', $token);
+        return $token;
+    }
+
+    private function evidence(string $kind = 'tester', array $changes = []): array
+    {
+        $record = TaskAutomation::current(ProjectTask::findOrFail(1));
+        return array_replace(['project_id' => 1, 'task_id' => 1, 'revision' => (int) $record->revision,
+            'kind' => $kind, 'repository' => $record->repository, 'head_sha' => $record->head_sha,
+            'status' => 'passed', 'url' => 'https://tester.example/runs/1',
+            'details' => ['occurred_at' => time(), 'run_id' => 'run-1', 'suite' => 'project',
+                'suite_revision' => 'suite-v1', 'case_ids' => ['PJ-AUTO-001'], 'passed' => 1, 'failed' => 0, 'skipped' => 0]], $changes);
+    }
+
+    private function withTarget(): ProjectTask
+    {
+        $task = $this->managed('running');
+        TaskAutomation::target($task, 1, str_repeat('a', 40), 21);
+        return $task->fresh();
+    }
+
+    private function fakeGitHub(bool $merged = true, string $conclusion = 'success', ?string $sha = null): void
+    {
+        // Factory::fake appends URL callbacks. Replace the facade root so each
+        // snapshot represents the current GitHub response in this test.
+        $http = new \Illuminate\Http\Client\Factory;
+        $http->preventStrayRequests();
+        $http->fake([
+            'api.github.com/repos/*/pulls/*' => Http::response(['merged' => $merged, 'base' => ['repo' => ['full_name' => 'yeying-community/project']],
+                'head' => ['sha' => $sha ?: str_repeat('a', 40)], 'updated_at' => '2026-12-17T12:00:00Z']),
+            'api.github.com/repos/*/commits/*/check-runs*' => Http::response(['total_count' => 1, 'check_runs' => [['status' => 'completed', 'conclusion' => $conclusion]]]),
+            'api.github.com/repos/*/commits/*/status*' => Http::response(['total_count' => 0, 'statuses' => [], 'state' => 'pending']),
+        ]);
+        Http::swap($http);
+    }
+
+    private function rejected(callable $action, string $message): void
+    {
+        try {
+            $action();
+            $this->fail('The request should have been rejected');
+        } catch (ApiException $exception) {
+            $this->assertStringContainsString($message, $exception->getMessage());
+        }
+    }
+
+    public function test_initialization_uses_default_risk_and_needs_acceptance(): void
+    {
+        $task = $this->managed();
+        $record = TaskAutomation::current($task);
+        $this->assertSame('medium', $record->risk_level);
+        $this->assertTrue($record->policy['require_pr']);
+        $this->assertFalse($record->policy['require_tester']);
+        $this->assertSame('pending', $task->delivery_gates['acceptance']['status']);
+    }
+
+    public function test_agent_cannot_approve_cancel_reopen_or_lower_risk(): void
+    {
+        $task = $this->managed('running');
+        $this->agent();
+        $this->rejected(fn () => TaskDeliveryGate::decide($task, 1, 'acceptance', 1, 'approved', '自己审批'), '实际审核人');
+        $this->rejected(fn () => TaskAutomation::transition($task, 1, 'cancelled', '取消', 'cancel-event-1'), '实际审核人');
+        $this->rejected(fn () => TaskAutomation::plan($task, ['risk_level' => 'low', 'reason' => '降级'], 1), '实际审核人');
+        $this->setState('completed');
+        $this->rejected(fn () => TaskAutomation::transition($task->fresh(), 1, 'triage', '重开', 'reopen-event-1'), '实际审核人');
+    }
+
+    public function test_reopening_a_migrated_finished_task_establishes_current_automation(): void
+    {
+        DB::table('project_tasks')->where('id', 1)->update(['flow_item_id' => 3,
+            'flow_item_name' => 'end|已完成|', 'complete_at' => now()]);
+        $version = ProjectAutomation::propose(Project::findOrFail(1), $this->configuration(), [], 1, 0);
+        ProjectAutomation::decide(Project::findOrFail(1), $version->id, 1, true, '确认旧项目迁移',
+            [1 => 'triage', 2 => 'acceptance', 3 => 'completed']);
+        $this->assertNull(ProjectTaskAutomation::whereTaskId(1)->first());
+        $triage = ProjectFlowItem::where('workflow_key', 'triage')->firstOrFail();
+        $this->agent();
+        $this->rejected(fn () => ProjectTask::findOrFail(1)->updateTask(['flow_item_id' => $triage->id]), '实际审核人');
+        request()->attributes->remove('automation_token');
+
+        ProjectTask::findOrFail(1)->updateTask(['flow_item_id' => $triage->id]);
+
+        $task = ProjectTask::findOrFail(1);
+        $record = TaskAutomation::current($task);
+        $this->assertNull($task->complete_at);
+        $this->assertSame('medium', $record->risk_level);
+        $this->assertSame((int) $version->id, $record->policy['config_version']);
+        $this->assertSame('pending', $task->delivery_gates['acceptance']['status']);
+        $this->assertSame(['pr', 'ci'], TaskAutomation::missingEvidence($record));
+    }
+
+    public function test_reopening_a_finished_task_adopts_the_current_project_policy(): void
+    {
+        $task = $this->managed('completed');
+        $record = TaskAutomation::current($task);
+        $record->head_sha = str_repeat('a', 40);
+        $record->pull_number = 21;
+        $record->save();
+        $project = Project::findOrFail(1);
+        $configuration = $this->configuration(['repository' => 'yeying-community/marketplace', 'acceptance' => ['满足新项目目标']]);
+        $version = ProjectAutomation::propose($project, $configuration, [], 1, $project->automation_config_id);
+        ProjectAutomation::decide($project, $version->id, 1, true, '确认新的仓库与验收要求');
+
+        $task->updateTask(['flow_item_id' => ProjectFlowItem::where('workflow_key', 'triage')->firstOrFail()->id]);
+
+        $record = TaskAutomation::current($task);
+        $this->assertSame('yeying-community/marketplace', $record->repository);
+        $this->assertSame($configuration['acceptance'], $record->policy['acceptance']);
+        $this->assertSame((int) $version->id, $record->policy['config_version']);
+        $this->assertTrue($record->policy['require_pr']);
+        $this->assertTrue($record->policy['require_ci']);
+        $this->assertNull($record->head_sha);
+        $this->assertNull($record->pull_number);
+        $this->assertSame(2, (int) $record->revision);
+    }
+
+    public function test_project_policy_sync_preserves_task_specific_acceptance_and_verification(): void
+    {
+        $task = $this->managed('completed');
+        $record = TaskAutomation::current($task);
+        $policy = $record->policy;
+        $policy['acceptance'] = ['负责人为此任务单独确认的验收标准'];
+        $policy['require_tester'] = true;
+        $policy['tester_suite'] = 'project';
+        $policy['tester_suite_revision'] = 'suite-v1';
+        $policy['tester_case_ids'] = ['PJ-AUTO-001'];
+        $record->policy = $policy;
+        $record->save();
+        $project = Project::findOrFail(1);
+        $version = ProjectAutomation::propose($project, $this->configuration(['acceptance' => ['新项目通用验收条件']]),
+            [], 1, $project->automation_config_id);
+        ProjectAutomation::decide($project, $version->id, 1, true, '确认更新项目通用验收要求');
+
+        $task->updateTask(['flow_item_id' => ProjectFlowItem::where('workflow_key', 'triage')->firstOrFail()->id]);
+
+        $current = TaskAutomation::current($task)->policy;
+        $this->assertSame($policy['acceptance'], $current['acceptance']);
+        $this->assertTrue($current['require_tester']);
+        $this->assertSame('suite-v1', $current['tester_suite_revision']);
+        $this->assertSame(['PJ-AUTO-001'], $current['tester_case_ids']);
+        $this->assertSame((int) $version->id, $current['config_version']);
+    }
+
+    public function test_reassigning_a_managed_gate_preserves_revision_invalidation(): void
+    {
+        $task = $this->managed();
+        TaskAutomation::plan($task, ['risk_level' => 'high', 'reason' => '需要方案审核'], 1);
+        $gate = $task->fresh()->delivery_gates['solution'];
+        $gates = TaskDeliveryGate::configure($task, 1, 'solution', 1, $gate['revision']);
+        $this->assertTrue($gates['solution']['managed']);
+        $configuredRevision = $gates['solution']['revision'];
+
+        TaskAutomation::contentChanged($task->fresh());
+
+        $this->assertSame($configuredRevision + 1, $task->fresh()->delivery_gates['solution']['revision']);
+        $this->rejected(fn () => TaskDeliveryGate::decide($task, 1, 'solution', $configuredRevision, 'approved', '旧版本的方案结论'), '关卡已更新');
+    }
+
+    public function test_transition_is_idempotent_and_conflicting_reuse_is_rejected(): void
+    {
+        $task = $this->managed();
+        $first = TaskAutomation::transition($task, 1, 'ready', '验收条件已明确', 'transition-1');
+        $second = TaskAutomation::transition($task, 1, 'ready', '验收条件已明确', 'transition-1');
+        $this->assertSame($first->id, $second->id);
+        $this->rejected(fn () => TaskAutomation::transition($task, 1, 'blocked', '验收条件已明确', 'transition-1'), '幂等键已用于');
+        $this->assertSame(1, ProjectLifecycleEvent::where('kind', 'task.transition.request')->count());
+    }
+
+    public function test_claim_is_exclusive_and_succeeded_is_only_an_execution_report(): void
+    {
+        $task = $this->managed();
+        $run = TaskAgentExecution::request($task, 1);
+        $this->assertSame($run->id, TaskAgentExecution::request($task, 1)->id);
+        $token = $this->agent();
+        $claim = TaskAgentExecution::claim($task, $run->id, $token, ['client' => 'codex', 'session_id' => 'session-test']);
+        $this->assertArrayNotHasKey('secret_hash', $claim['run']->toArray());
+        $this->assertNotSame($claim['run_secret'], $claim['run']->secret_hash);
+        $this->assertNull($claim['run']->identity['model']);
+        $this->rejected(fn () => TaskAgentExecution::claim($task, $run->id, $token, ['client' => 'codex']), '已领取');
+        $result = TaskAgentExecution::report($task, $run->id, $token, $claim['run_secret'], 'succeeded', '实现结束', 'report-event-1');
+        $this->assertSame('succeeded', $result->status);
+        $this->assertNull($task->fresh()->complete_at);
+        $this->assertSame('running', ProjectFlowItem::find($task->fresh()->flow_item_id)->workflow_key);
+    }
+
+    public function test_report_requires_secret_and_current_revision(): void
+    {
+        $task = $this->managed();
+        $run = TaskAgentExecution::request($task, 1);
+        $token = $this->agent();
+        $claim = TaskAgentExecution::claim($task, $run->id, $token, ['client' => 'codex']);
+        $this->rejected(fn () => TaskAgentExecution::report($task, $run->id, $token, 'bad', 'succeeded', '执行结束', 'bad-secret-1'), '未获授权');
+        TaskAutomation::contentChanged($task->fresh());
+        $this->rejected(fn () => TaskAgentExecution::report($task, $run->id, $token, $claim['run_secret'], 'succeeded', '执行结束', 'stale-run-1'), '未获授权');
+    }
+
+    public function test_pause_revokes_run_and_blocks_agent_writes(): void
+    {
+        $task = $this->managed();
+        $run = TaskAgentExecution::request($task, 1);
+        TaskAgentExecution::pause($task, 1, true, '人工接管');
+        $this->agent();
+        $this->rejected(fn () => TaskAutomation::assertWritable($task), '自动化已暂停');
+        $this->assertSame('cancelled', $run->fresh()->status);
+        $this->assertSame(2, (int) TaskAutomation::current($task)->revision);
+    }
+
+    public function test_expired_run_cannot_be_claimed_and_retry_limit_requires_human(): void
+    {
+        $task = $this->managed();
+        $run = TaskAgentExecution::request($task, 1);
+        $run->expires_at = now()->subMinute();
+        $run->save();
+        $token = $this->agent();
+        $this->rejected(fn () => TaskAgentExecution::claim($task, $run->id, $token, ['client' => 'codex']), '已失效');
+        ProjectAutomationReconciler::sweep();
+        for ($attempt = 0; $attempt < 2; $attempt++) {
+            $retry = TaskAgentExecution::request($task, 1);
+            $retry->status = 'failed';
+            $retry->save();
+        }
+        $this->rejected(fn () => TaskAgentExecution::request($task, 1), '实际审核人');
+    }
+
+    public function test_head_change_invalidates_evidence_and_rejects_ambiguous_sha_lengths(): void
+    {
+        $task = $this->withTarget();
+        $this->rejected(fn () => TaskAutomation::target($task, 2, str_repeat('b', 41), 21), '有效的目标提交');
+        TaskDeliveryEvidence::record($task, 'github', $this->evidence('pr'), 'github-pr-1', false);
+        $this->assertSame(['ci'], TaskAutomation::missingEvidence(TaskAutomation::current($task)));
+        TaskAutomation::target($task, 2, str_repeat('b', 40), 21);
+        $this->assertSame(['pr', 'ci'], TaskAutomation::missingEvidence(TaskAutomation::current($task)));
+    }
+
+    public function test_reopening_task_invalidates_evidence_and_advances_revision(): void
+    {
+        $task = $this->withTarget();
+        TaskDeliveryEvidence::record($task, 'github', $this->evidence('pr'), 'github-reopen-pr', false);
+        TaskDeliveryEvidence::record($task, 'github', $this->evidence('ci'), 'github-reopen-ci', false);
+        $record = TaskAutomation::current($task);
+        $this->assertSame([], TaskAutomation::missingEvidence($record));
+
+        DB::table('project_tasks')->where('id', $task->id)->update(['complete_at' => now()]);
+        $task->refresh()->completeTask(null);
+
+        $record = TaskAutomation::current($task->fresh());
+        $this->assertSame(3, (int) $record->revision);
+        $this->assertSame(['pr', 'ci'], TaskAutomation::missingEvidence($record));
+        $this->assertSame('pending', $task->fresh()->delivery_gates['acceptance']['status']);
+    }
+
+    public function test_transition_reopening_preserves_the_new_revision_and_revokes_runs(): void
+    {
+        $task = $this->withTarget();
+        TaskDeliveryEvidence::record($task, 'github', $this->evidence('pr'), 'reopen-transition-pr', false);
+        TaskDeliveryEvidence::record($task, 'github', $this->evidence('ci'), 'reopen-transition-ci', false);
+        $run = TaskAgentExecution::request($task, 2);
+        $this->setState('completed');
+
+        $event = TaskAutomation::transition($task->fresh(), 2, 'triage', '交付目标重新核验', 'reopen-transition-event');
+
+        $record = TaskAutomation::current($task->fresh());
+        $this->assertSame(3, (int) $record->revision);
+        $this->assertSame(3, (int) $event->task_revision);
+        $this->assertSame(['pr', 'ci'], TaskAutomation::missingEvidence($record));
+        $this->assertSame('cancelled', $run->fresh()->status);
+        $this->assertSame('pending', $task->fresh()->delivery_gates['acceptance']['status']);
+        $this->assertNull($task->fresh()->complete_at);
+        $this->assertSame('triage', ProjectFlowItem::find($task->fresh()->flow_item_id)->workflow_key);
+    }
+
+    public function test_tester_policy_requires_fixed_suite_revision_and_all_cases(): void
+    {
+        $task = $this->withTarget();
+        $this->rejected(fn () => TaskAutomation::plan($task, ['require_tester' => true, 'tester_suite' => 'project', 'tester_case_ids' => ['PJ-AUTO-001'], 'reason' => '要求回归'], 2), '指定 Tester');
+        TaskAutomation::plan($task, ['require_tester' => true, 'tester_suite' => 'project', 'tester_suite_revision' => 'suite-v1', 'tester_case_ids' => ['PJ-AUTO-001'], 'reason' => '要求回归'], 2);
+        $payload = $this->evidence();
+        $payload['details']['suite_revision'] = 'suite-v0';
+        $this->rejected(fn () => TaskDeliveryEvidence::record($task, 'tester', $payload, 'tester-old-suite'), '套件和用例');
+        $payload['details']['suite_revision'] = 'suite-v1';
+        $payload['details']['case_ids'] = [];
+        $this->rejected(fn () => TaskDeliveryEvidence::record($task, 'tester', $payload, 'tester-no-cases'), '套件和用例');
+    }
+
+    public function test_tester_skip_failure_and_old_events_cannot_satisfy_evidence(): void
+    {
+        $task = $this->withTarget();
+        $payload = $this->evidence();
+        $payload['details']['skipped'] = 1;
+        $this->rejected(fn () => TaskDeliveryEvidence::record($task, 'tester', $payload, 'tester-skipped'), '全部通过');
+        $payload['details']['skipped'] = 0;
+        $first = TaskDeliveryEvidence::record($task, 'tester', $payload, 'tester-event-1', false);
+        $this->assertFalse($first['duplicate']);
+        $this->assertTrue(TaskDeliveryEvidence::record($task, 'tester', $payload, 'tester-event-1', false)['duplicate']);
+        $this->rejected(fn () => TaskDeliveryEvidence::record($task, 'tester', $payload, 'tester-older-1'), '事件已过期');
+        $payload['details']['occurred_at']++;
+        $payload['status'] = 'failed';
+        TaskDeliveryEvidence::record($task, 'tester', $payload, 'tester-failed-1', false);
+        $this->assertSame('failed', ProjectDeliveryEvidence::orderByDesc('id')->first()->status);
+    }
+
+    public function test_signed_webhook_enforces_hmac_timestamp_and_project_binding(): void
+    {
+        $this->withTarget();
+        config()->set('dootask.project_automation.tester_secret', 'test-only-secret');
+        $make = function (array $payload, string $timestamp, string $secret = 'test-only-secret'): Request {
+            $body = json_encode($payload);
+            return Request::create('/api/project/integration/receive', 'POST', [], [], [], [
+                'CONTENT_TYPE' => 'application/json', 'HTTP_X_YY_SOURCE' => 'tester', 'HTTP_X_YY_TIMESTAMP' => $timestamp,
+                'HTTP_X_YY_EVENT_ID' => 'tester-signed-1', 'HTTP_X_YY_SIGNATURE' => hash_hmac('sha256', $timestamp . "\n" . $body, $secret),
+            ], $body);
+        };
+        $payload = $this->evidence();
+        $this->rejected(fn () => TaskDeliveryEvidence::receive($make($payload, (string) time(), 'wrong')), '签名无效');
+        $this->rejected(fn () => TaskDeliveryEvidence::receive($make($payload, (string) (time() - 600))), '已过期');
+        $this->rejected(fn () => TaskDeliveryEvidence::receive($make(array_replace($payload, ['project_id' => 2]), (string) time())), '来源、仓库');
+        $this->assertFalse(TaskDeliveryEvidence::receive($make($payload, (string) time()))['duplicate']);
+    }
+
+    public function test_finished_archived_or_paused_task_rejects_new_evidence(): void
+    {
+        $task = $this->withTarget();
+        DB::table('project_tasks')->where('id', 1)->update(['archived_at' => now()]);
+        $this->rejected(fn () => TaskDeliveryEvidence::record($task, 'tester', $this->evidence(), 'archived-event'), '已归档');
+        DB::table('project_tasks')->where('id', 1)->update(['archived_at' => null, 'complete_at' => now()]);
+        $this->rejected(fn () => TaskDeliveryEvidence::record($task, 'tester', $this->evidence(), 'completed-event'), '已结束');
+    }
+
+    public function test_github_requires_merge_and_successful_checks_then_waits_for_human_acceptance(): void
+    {
+        $task = $this->withTarget();
+        $this->fakeGitHub(false);
+        TaskDeliveryEvidence::github($task);
+        $this->assertSame(['pr'], TaskAutomation::missingEvidence(TaskAutomation::current($task)));
+        $this->fakeGitHub(true, 'failure');
+        TaskDeliveryEvidence::github($task);
+        $this->assertSame(['ci'], TaskAutomation::missingEvidence(TaskAutomation::current($task)));
+        $this->fakeGitHub();
+        TaskDeliveryEvidence::github($task);
+        $this->assertNull($task->fresh()->complete_at);
+        $this->assertSame('acceptance', ProjectFlowItem::find($task->fresh()->flow_item_id)->workflow_key);
+        $gate = $task->fresh()->delivery_gates['acceptance'];
+        TaskDeliveryGate::decide($task, 1, 'acceptance', $gate['revision'], 'approved', '审查通过');
+        $this->assertNotNull($task->fresh()->complete_at);
+    }
+
+    public function test_new_pr_head_is_reconciled_at_a_new_task_revision(): void
+    {
+        $task = $this->withTarget();
+        $this->fakeGitHub(true, 'success', str_repeat('b', 40));
+        TaskDeliveryEvidence::github($task);
+        $record = TaskAutomation::current($task);
+        $this->assertSame(3, (int) $record->revision);
+        $this->assertSame(str_repeat('b', 40), $record->head_sha);
+        $this->assertSame([], TaskAutomation::missingEvidence($record));
+    }
+
+    public function test_deployment_requires_current_approved_gate_and_observation(): void
+    {
+        $task = $this->withTarget();
+        TaskAutomation::plan($task, ['require_deployment' => true, 'reason' => '需要上线观察'], 2);
+        $this->assertSame('high', TaskAutomation::current($task)->risk_level);
+        $payload = $this->evidence('deployment');
+        $payload['details'] = ['occurred_at' => time(), 'gate_revision' => 1, 'environment' => 'production', 'deployment_id' => 'deployment-1', 'healthy_seconds' => 600];
+        $this->rejected(fn () => TaskDeliveryEvidence::record($task, 'deployer', $payload, 'deployment-unapproved'), '部署授权');
+        $gate = $task->fresh()->delivery_gates['deployment'];
+        TaskDeliveryGate::decide($task, 1, 'deployment', $gate['revision'], 'approved', '允许本次上线');
+        $this->rejected(fn () => TaskDeliveryEvidence::record($task, 'deployer', $payload, 'deployment-old-gate'), '部署授权');
+        $payload['details']['gate_revision'] = $task->fresh()->delivery_gates['deployment']['revision'];
+        $this->assertFalse(TaskDeliveryEvidence::record($task, 'deployer', $payload, 'deployment-approved', false)['duplicate']);
+    }
+
+    public function test_configuration_cas_and_automatic_additions_preserve_meaning(): void
+    {
+        $this->managed();
+        $project = Project::find(1);
+        $base = (int) $project->automation_config_id;
+        $this->rejected(fn () => ProjectAutomation::propose($project, $this->configuration(), [], 1, 0), '配置已更新');
+        $addition = ProjectAutomation::propose($project, $this->configuration(['columns' => ['研发', '运维']]), [], 1, $base);
+        $this->assertSame('applied', $addition->status);
+        $major = ProjectAutomation::propose($project->fresh(), $this->configuration(['goal' => '改变项目的交付目标']), [], 1, $addition->id);
+        $this->assertSame('pending', $major->status);
+        $this->assertSame($addition->id, (int) $project->fresh()->automation_config_id);
+        $removal = ProjectAutomation::propose($project->fresh(), $this->configuration(['columns' => ['研发', '运维'], 'milestones' => []]), [], 1, $addition->id);
+        $this->assertSame('pending', $removal->status);
+    }
+
+    public function test_legacy_workflow_migration_requires_all_node_mappings(): void
+    {
+        $project = Project::find(1);
+        $version = ProjectAutomation::propose($project, $this->configuration(), [], 1, 0);
+        $this->rejected(fn () => ProjectAutomation::decide($project, $version->id, 1, true, '审核迁移', []), '旧工作流');
+        $applied = ProjectAutomation::decide($project, $version->id, 1, true, '映射已审核', [1 => 'triage', 2 => 'acceptance', 3 => 'completed']);
+        $this->assertSame('applied', $applied->status);
+        $this->assertCount(3, $applied->provenance['migration_snapshot']);
+        $this->assertSame(8, ProjectFlowItem::count());
+        $this->assertSame('triage', ProjectFlowItem::find(ProjectTask::find(1)->flow_item_id)->workflow_key);
+        $this->assertNotNull(ProjectTaskAutomation::whereTaskId(1)->first());
+    }
+
+    public function test_column_removal_requires_a_reviewed_destination_and_preserves_every_task(): void
+    {
+        $this->managed();
+        DB::table('project_columns')->insert(['id' => 2, 'project_id' => 1, 'name' => '运维', 'sort' => 1]);
+        DB::table('project_tasks')->insert([
+            ['id' => 2, 'column_id' => 1, 'archived_at' => now(), 'deleted_at' => null],
+            ['id' => 3, 'column_id' => 1, 'archived_at' => null, 'deleted_at' => now()],
+        ]);
+        $project = Project::findOrFail(1);
+        $base = (int) $project->automation_config_id;
+        $version = ProjectAutomation::propose($project, $this->configuration(['columns' => ['运维', '产品']]), [], 1, $base);
+        $this->assertSame('pending', $version->status);
+        $this->rejected(fn () => ProjectAutomation::decide($project, $version->id, 1, true, '调整分类'), '目标分类');
+        $this->rejected(fn () => ProjectAutomation::decide($project, $version->id, 1, true, '调整分类', [], [1 => '不存在']), '目标分类');
+        $this->assertSame($base, (int) $project->fresh()->automation_config_id);
+        $this->assertSame(2, ProjectColumn::count());
+        $this->assertSame(3, ProjectTask::withTrashed()->whereColumnId(1)->count());
+
+        $applied = ProjectAutomation::decide($project, $version->id, 1, true, '合并分类并保留所有历史任务', [], [1 => '运维']);
+
+        $this->assertSame('applied', $applied->status);
+        $this->assertSame(['运维', '产品'], ProjectColumn::orderBy('sort')->pluck('name')->all());
+        $this->assertSame(2, ProjectColumn::whereName('运维')->value('id'));
+        $this->assertNotNull(ProjectColumn::withTrashed()->findOrFail(1)->deleted_at);
+        $this->assertSame(3, ProjectTask::withTrashed()->whereColumnId(2)->count());
+        $this->assertSame(2, ProjectTask::count());
+        $this->assertNotNull(ProjectTask::findOrFail(2)->archived_at);
+        $this->assertNotNull(ProjectTask::withTrashed()->findOrFail(3)->deleted_at);
+        $this->assertCount(2, $applied->provenance['column_snapshot']);
+        $this->assertSame('运维', $applied->provenance['column_mapping'][1]);
+    }
+
+    public function test_column_reordering_needs_review_and_empty_removed_columns_do_not_delete_tasks(): void
+    {
+        $this->managed();
+        $project = Project::findOrFail(1);
+        $added = ProjectAutomation::propose($project, $this->configuration(['columns' => ['研发', '产品', '运维']]), [], 1, $project->automation_config_id);
+        $version = ProjectAutomation::propose($project->fresh(), $this->configuration(['columns' => ['产品', '研发']]), [], 1, $added->id);
+        $this->assertSame('pending', $version->status);
+
+        ProjectAutomation::decide($project, $version->id, 1, true, '移除空分类并调整顺序');
+
+        $this->assertSame(['产品', '研发'], ProjectColumn::orderBy('sort')->pluck('name')->all());
+        $this->assertSame([0, 1], ProjectColumn::orderBy('sort')->pluck('sort')->all());
+        $this->assertSame(1, ProjectTask::count());
+        $this->assertSame(1, ProjectTask::findOrFail(1)->column_id);
+        $snapshot = collect(ProjectAutomationVersion::findOrFail($version->id)->provenance['column_snapshot'])->keyBy('name');
+        $this->assertSame(0, $snapshot['研发']['sort']);
+        $this->assertSame(1, $snapshot['产品']['sort']);
+    }
+
+    public function test_legacy_configuration_writes_cannot_bypass_managed_versions(): void
+    {
+        $this->managed();
+        RequestContext::save('auth', User::fillInstance(['userid' => 1]));
+        $controller = new ProjectController;
+        foreach ([
+            ['column__add', ['project_id' => 1, 'name' => '绕过配置']],
+            ['column__update', ['column_id' => 1, 'name' => '绕过配置']],
+            ['column__remove', ['column_id' => 1]],
+            ['sort', ['project_id' => 1, 'only_column' => 1, 'sort' => []]],
+            ['task__add', ['project_id' => 1, 'column_id' => '绕过配置']],
+            ['update', ['project_id' => 1, 'name' => '绕过版本的名称']],
+        ] as [$method, $input]) {
+            request()->replace($input);
+            $this->rejected(fn () => $controller->$method(), '提交配置变更');
+        }
+        $this->assertSame('研发', ProjectColumn::findOrFail(1)->name);
+        $this->assertSame(1, ProjectColumn::count());
+        $this->assertSame(1, ProjectTask::count());
+    }
+
+    public function test_legacy_project_without_workflow_migrates_existing_tasks(): void
+    {
+        DB::table('project_flow_items')->delete();
+        DB::table('project_tasks')->where('id', 1)->update(['flow_item_id' => 0]);
+        $project = Project::find(1);
+        $version = ProjectAutomation::propose($project, $this->configuration(), [], 1, 0);
+        ProjectAutomation::decide($project, $version->id, 1, true, '迁移无工作流项目');
+        $this->assertSame('triage', ProjectFlowItem::find(ProjectTask::find(1)->flow_item_id)->workflow_key);
+    }
+
+    public function test_task_sorting_validates_all_destinations_and_preserves_children(): void
+    {
+        $this->managed();
+        DB::table('project_columns')->insert(['id' => 2, 'project_id' => 1, 'name' => '运维', 'sort' => 1]);
+        DB::table('project_tasks')->insert(['id' => 2, 'parent_id' => 1]);
+        RequestContext::save('auth', User::fillInstance(['userid' => 1]));
+        $project = Project::userProject(1);
+
+        $this->rejected(fn () => TaskAutomation::sortTasks($project, [
+            ['id' => 2, 'task' => [1]], ['id' => 999, 'task' => [2]],
+        ]), '任务列表不存在');
+        $this->assertSame(2, ProjectTask::whereColumnId(1)->count());
+
+        TaskAutomation::sortTasks($project, [['id' => 2, 'task' => [1]]]);
+        $this->assertSame(2, ProjectTask::whereColumnId(2)->count());
+        $this->assertSame(0, ProjectTask::findOrFail(1)->sort);
+
+        DB::table('project_task_automations')->where('task_id', 1)->update(['paused' => true]);
+        $this->agent();
+        $this->rejected(fn () => TaskAutomation::sortTasks($project, [['id' => 1, 'task' => [1]]]), '任务自动化已暂停');
+        $this->assertSame(2, ProjectTask::whereColumnId(2)->count());
+    }
+
+    public function test_removed_columns_cannot_be_used_by_stale_task_writers(): void
+    {
+        $task = $this->managed();
+        DB::table('project_columns')->where('id', 1)->update(['deleted_at' => now()]);
+
+        $this->rejected(fn () => \App\Models\AbstractModel::transaction(
+            fn () => ProjectAutomation::lockTaskColumn(1, 1)
+        ), '任务列表不存在');
+        $this->rejected(fn () => $task->moveTask(1, 1), '任务列表不存在');
+        $this->rejected(fn () => $task->updateTask(['column_id' => 1]), '任务列表不存在');
+        $this->assertSame(1, ProjectTask::count());
+    }
+
+    public function test_cross_project_copying_cannot_carry_automation_into_another_project(): void
+    {
+        $this->managed();
+        DB::table('projects')->insert([['id' => 2], ['id' => 3]]);
+        $managed = Project::findOrFail(1);
+        $legacy = Project::findOrFail(2);
+
+        $this->rejected(fn () => ProjectAutomation::assertTaskTransfer($managed, $legacy, true), '跨项目复制');
+        $this->rejected(fn () => ProjectAutomation::assertTaskTransfer($legacy, $managed, true), '跨项目复制');
+        $this->rejected(fn () => ProjectAutomation::assertTaskTransfer($managed, $legacy), '跨项目移动');
+        ProjectAutomation::assertTaskTransfer($managed, $managed, true);
+        ProjectAutomation::assertTaskTransfer($legacy, Project::findOrFail(3), true);
+        $this->assertSame(1, ProjectTask::count());
+    }
+
+    public function test_reconciler_obeys_leases_retries_and_preserves_new_requests(): void
+    {
+        $this->withTarget();
+        $http = new \Illuminate\Http\Client\Factory;
+        $http->preventStrayRequests();
+        $http->fake(['*' => Http::response([], 503)]);
+        Http::swap($http);
+        $this->assertFalse(ProjectAutomationReconciler::process(1));
+        $job = DB::table('project_evidence_syncs')->where('task_id', 1)->first();
+        $this->assertSame(1, (int) $job->attempts);
+        $this->assertNull($job->lease_until);
+        $this->assertFalse(ProjectAutomationReconciler::process(1));
+        ProjectAutomationReconciler::enqueue(1);
+        DB::table('project_evidence_syncs')->where('task_id', 1)->update(['lease_until' => now()->addMinute()]);
+        $this->assertFalse(ProjectAutomationReconciler::process(1));
+        DB::table('project_evidence_syncs')->where('task_id', 1)->update(['lease_until' => null]);
+        Http::fake(function () {
+            ProjectAutomationReconciler::enqueue(1);
+            return Http::response([], 503);
+        });
+        ProjectAutomationReconciler::process(1);
+        $job = DB::table('project_evidence_syncs')->where('task_id', 1)->first();
+        $this->assertSame(0, (int) $job->attempts);
+        $this->assertNull($job->lease_until);
+        $this->assertLessThanOrEqual(now()->toDateTimeString(), $job->next_at);
+    }
+
+    public function test_failed_github_reconciliation_blocks_previously_passed_evidence(): void
+    {
+        $task = $this->withTarget();
+        $this->fakeGitHub();
+        TaskDeliveryEvidence::github($task);
+        $record = TaskAutomation::current($task);
+        $this->assertSame([], TaskAutomation::missingEvidence($record));
+
+        $http = new \Illuminate\Http\Client\Factory;
+        $http->preventStrayRequests();
+        $http->fake(['*' => Http::response([], 503)]);
+        Http::swap($http);
+        $this->assertFalse(ProjectAutomationReconciler::process((int) $task->id));
+
+        $this->assertSame(['pr', 'ci'], TaskAutomation::missingEvidence($record->fresh()));
+        $gate = $task->fresh()->delivery_gates['acceptance'];
+        $this->rejected(fn () => TaskDeliveryGate::decide($task, 1, 'acceptance', $gate['revision'], 'approved', '核验期间不应通过'), '证据齐全');
+
+        ProjectAutomationReconciler::enqueue((int) $task->id);
+        $this->assertSame(['pr', 'ci'], TaskAutomation::missingEvidence($record->fresh()));
+        $this->fakeGitHub();
+        $this->assertTrue(ProjectAutomationReconciler::process((int) $task->id));
+        $this->assertSame([], TaskAutomation::missingEvidence($record->fresh()));
+        $this->assertNull($record->fresh()->waiting_reason);
+        $this->assertNull($record->fresh()->next_review_at);
+        $this->assertSame(4, ProjectDeliveryEvidence::whereTaskId($task->id)->count());
+    }
+
+    public function test_repeated_github_snapshot_can_restore_a_previous_success(): void
+    {
+        $task = $this->withTarget();
+        $this->fakeGitHub();
+        TaskDeliveryEvidence::github($task);
+        $this->fakeGitHub(true, 'failure');
+        TaskDeliveryEvidence::github($task);
+        $this->assertSame(['ci'], TaskAutomation::missingEvidence(TaskAutomation::current($task)));
+
+        $this->fakeGitHub();
+        TaskDeliveryEvidence::github($task);
+
+        $this->assertSame([], TaskAutomation::missingEvidence(TaskAutomation::current($task)));
+        $this->assertSame(6, ProjectDeliveryEvidence::whereTaskId($task->id)->count());
+    }
+
+    public function test_webhook_enqueues_every_matching_task_beyond_fifty(): void
+    {
+        $this->withTarget();
+        for ($id = 2; $id <= 55; $id++) {
+            DB::table('project_tasks')->insert(['id' => $id]);
+            $copy = ProjectTaskAutomation::whereTaskId(1)->first()->replicate();
+            $copy->task_id = $id;
+            $copy->save();
+        }
+        config()->set('dootask.project_automation.github_secret', 'github-test-secret');
+        $body = json_encode(['repository' => ['full_name' => 'yeying-community/project'], 'number' => 21]);
+        $request = Request::create('/api/project/integration/github', 'POST', [], [], [], [
+            'CONTENT_TYPE' => 'application/json', 'HTTP_X_GITHUB_EVENT' => 'pull_request',
+            'HTTP_X_HUB_SIGNATURE_256' => 'sha256=' . hash_hmac('sha256', $body, 'github-test-secret'),
+        ], $body);
+        $this->assertCount(55, TaskDeliveryEvidence::githubWebhook($request));
+        $this->assertSame(55, DB::table('project_evidence_syncs')->count());
+    }
+
+    public function test_system_audit_identity_does_not_impersonate_a_human(): void
+    {
+        $task = $this->managed();
+        RequestContext::save('project_automation_actor', 'system');
+        $event = TaskAutomation::event($task, 'test.system', []);
+        $this->assertSame('system', $event->actor_type);
+        $this->assertSame(0, (int) $event->actor_id);
+    }
+
+    public function test_task_scope_checks_allow_cross_project_move_only_with_both_projects(): void
+    {
+        DB::table('projects')->insert(['id' => 2]);
+        DB::table('project_users')->insert(['project_id' => 2, 'userid' => 2, 'owner' => 1]);
+        $token = AutomationToken::fillInstance(['id' => 5, 'userid' => 2, 'project_ids' => [1, 2]]);
+        $move = Request::create('/api/project/task/move', 'GET', ['task_id' => 1, 'project_id' => 2]);
+        AutomationTokenService::authorizeStandardRequest($token, $move);
+        $this->assertTrue(true);
+        $mismatch = Request::create('/api/project/execution/one', 'GET', ['task_id' => 1, 'project_id' => 2]);
+        $this->rejected(fn () => AutomationTokenService::authorizeStandardRequest($token, $mismatch), '项目范围不匹配');
+    }
+}

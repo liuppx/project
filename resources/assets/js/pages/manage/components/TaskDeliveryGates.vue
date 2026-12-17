@@ -16,7 +16,7 @@
                             {{gate.decided_at}}
                         </p>
                         <Button v-if="canDecide(gate)" size="small" @click="openDecision(kind)">{{$L('记录关卡结论')}}</Button>
-                        <Button v-if="canConfigure" size="small" type="text" @click="openConfiguration(kind)">{{$L('重新发起')}}</Button>
+                        <Button v-if="canConfigure || (managed && !readonly && !task.complete_at && gate.status === 'rejected' && (projectManager || Number(gate.reviewer_id) === Number(userId)))" size="small" type="text" @click="openConfiguration(kind)">{{$L('重新发起')}}</Button>
                     </div>
                     <Button v-if="canConfigure" size="small" icon="md-add" @click="openConfiguration()">{{$L('配置确认关卡')}}</Button>
                     <Button size="small" type="text" :loading="loading" @click="loadGates">{{$L('刷新')}}</Button>
@@ -72,6 +72,7 @@ export default {
     props: {
         task: {type: Object, required: true},
         readonly: {type: Boolean, default: false},
+        managed: {type: Boolean, default: false},
     },
     data() {
         return {
@@ -94,7 +95,7 @@ export default {
             return (this.task.task_user || []).some(user => Number(user.userid) === Number(this.userId) && Number(user.owner) === 1);
         },
         canConfigure() {
-            return !this.readonly && !this.task.complete_at && (this.projectManager || this.taskOwner);
+            return !this.managed && !this.readonly && !this.task.complete_at && (this.projectManager || this.taskOwner);
         },
     },
     watch: {

@@ -307,35 +307,13 @@
                 :rules="addRule"
                 v-bind="formOptions"
                 @submit.native.prevent>
-                <FormItem prop="name" :label="$L('项目名称')">
-                    <div class="page-manage-project-ai-wrapper">
-                        <Input ref="projectName" type="text" v-model="addData.name"></Input>
-                        <div
-                            class="project-ai-button"
-                            type="text"
-                            @click="onProjectAI">
-                            <i class="taskfont">&#xe8a1;</i>
-                        </div>
-                    </div>
+                <FormItem prop="goal" :label="$L('项目目标')">
+                    <Input ref="projectGoal" v-model="addData.goal" type="textarea" :rows="6" :maxlength="8000" :placeholder="$L('描述预期结果、范围和关键约束，Agent 将生成项目结构。')"/>
                 </FormItem>
-                <FormItem prop="template_id" :label="$L('项目模板')">
-                    <Select v-model="addData.template_id" @on-change="selectChange" :placeholder="$L('请选择模板')">
-                        <Option v-for="item in columns" :value="item.id || ''" :key="item.id || 'blank'">{{ item.name }}</Option>
-                    </Select>
-                    <div v-if="selectedProjectTemplate.purpose" class="form-tip">{{$L(selectedProjectTemplate.purpose)}}</div>
+                <FormItem prop="repository" :label="$L('GitHub 仓库')">
+                    <Input v-model="addData.repository" placeholder="owner/repository" :maxlength="200"/>
                 </FormItem>
-                <FormItem prop="columns" :label="$L('任务列表')">
-                    <TagInput v-model="addData.columns" :cut="[',', '，', ' ']"/>
-                </FormItem>
-                <FormItem v-if="selectedProjectTemplate.archive_condition" :label="$L('项目归档条件')">
-                    {{$L(selectedProjectTemplate.archive_condition)}}
-                </FormItem>
-                <FormItem prop="flow" :label="$L('开启工作流')">
-                    <RadioGroup v-model="addData.flow">
-                        <Radio label="open">{{$L('开启')}}</Radio>
-                        <Radio label="close">{{$L('关闭')}}</Radio>
-                    </RadioGroup>
-                </FormItem>
+                <Alert show-icon>{{$L('自动生成分类、验收条件和稳定工作流，后续重要变化需要人工审核。')}}</Alert>
             </Form>
             <div slot="footer" class="adaption">
                 <Button type="default" @click="addShow=false">{{$L('取消')}}</Button>
@@ -529,17 +507,12 @@ export default {
             mateName: /macintosh|mac os x/i.test(navigator.userAgent) ? '⌘' : 'Ctrl',
 
             addShow: false,
-            addData: {
-                name: '',
-                template_id: '',
-                columns: '',
-                flow: 'open',
-            },
+            addData: {goal: '', repository: ''},
             addRule: {
-                name: [
-                    { required: true, message: this.$L('请填写项目名称！'), trigger: 'change' },
-                    { type: 'string', min: 2, message: this.$L('项目名称至少(*)个字！', 2), trigger: 'change' }
-                ]
+                goal: [
+                    {required: true, message: this.$L('请填写项目目标'), trigger: 'change'},
+                    {type: 'string', min: 5, max: 8000, message: this.$L('项目目标需要 5 至 8000 个字'), trigger: 'change'},
+                ],
             },
 
             addTaskShow: false,
@@ -835,24 +808,6 @@ export default {
                 {path: 'logout', name: '退出登录', style: {color: '#f40'}}
             ])
             return array
-        },
-
-        /**
-         * 项目模板列表
-         * @returns {Array}
-         */
-        columns() {
-            const array = $A.cloneJSON(this.columnTemplate);
-            array.unshift({
-                id: '',
-                name: this.$L('空白模板'),
-                columns: [],
-            })
-            return array
-        },
-
-        selectedProjectTemplate() {
-            return this.columns.find(item => item.id === this.addData.template_id) || {};
         },
 
         /**
@@ -1244,180 +1199,10 @@ export default {
         },
 
         onAddShow() {
-            this.$store.dispatch("getColumnTemplate").catch(() => {})
             this.addShow = true;
             this.$nextTick(() => {
-                this.$refs.projectName.focus();
+                this.$refs.projectGoal.focus();
             })
-        },
-
-        onProjectAI() {
-            emitter.emit('openAIAssistant', {
-                sessionKey: 'project-create',
-                title: this.$L('AI 项目助手'),
-                placeholder: this.$L('请简要描述项目目标、范围或关键里程碑，AI 将生成名称和任务列表'),
-                onBeforeSend: this.handleProjectAIBeforeSend,
-                onRender: this.handleProjectAIRender,
-                onApply: this.handleProjectAIApply,
-            });
-        },
-
-        buildProjectAIContextData() {
-            const prompts = [];
-            const currentName = (this.addData.name || '').trim();
-            const currentColumns = this.normalizeAIColumns(this.addData.columns);
-
-            if (currentName || currentColumns.length > 0) {
-                prompts.push('## 当前项目草稿');
-                if (currentName) {
-                    prompts.push(`已有名称：${currentName}`);
-                }
-                if (currentColumns.length > 0) {
-                    prompts.push(`现有任务列表：${currentColumns.join('、')}`);
-                }
-                prompts.push('请在此基础上进行优化和补充。');
-            }
-
-            const rawTemplates = Array.isArray(this.columns) ? this.columns : [];
-            const templateExamples = rawTemplates
-                .filter((item, index) => index > 0 && item)
-                .map(item => {
-                    const columns = this.normalizeAIColumns(item.columns);
-                    if (columns.length === 0) {
-                        return null;
-                    }
-                    return {
-                        name: (item.name || '').trim(),
-                        columns,
-                    };
-                })
-                .filter(Boolean)
-                .slice(0, 6);
-
-            if (templateExamples.length > 0) {
-                prompts.push('## 常用模板示例');
-                templateExamples.forEach(example => {
-                    const namePrefix = example.name ? `${example.name}：` : '';
-                    prompts.push(`- ${namePrefix}${example.columns.join('、')}`);
-                });
-                prompts.push('可以借鉴以上结构，但要结合用户需求生成更贴合的方案。');
-            }
-
-            return prompts.join('\n').trim();
-        },
-
-        handleProjectAIBeforeSend(context = []) {
-            const prepared = [
-                ['system', withLanguagePreferencePrompt(PROJECT_AI_SYSTEM_PROMPT)]
-            ];
-            const contextPrompt = this.buildProjectAIContextData();
-            if (contextPrompt) {
-                let assistantContext = [
-                    '以下是可用的上下文，请据此生成项目：',
-                    contextPrompt,
-                ].join('\n');
-                if ($A.getObject(context, [0,0]) === 'human') {
-                    assistantContext += "\n----\n请根据以上信息，结合以下用户输入的内容生成项目名称和任务列表：++++";
-                }
-                prepared.push(['human', assistantContext]);
-            }
-            if (context.length > 0) {
-                prepared.push(...context);
-            }
-            return prepared;
-        },
-
-        handleProjectAIApply({rawOutput}) {
-            if (!rawOutput) {
-                $A.messageWarning('AI 未生成内容');
-                return;
-            }
-            const parsed = this.parseProjectAIContent(rawOutput);
-            if (!parsed) {
-                $A.modalError('AI 内容解析失败，请重试');
-                return;
-            }
-            if (parsed.name) {
-                this.$set(this.addData, 'name', parsed.name);
-            }
-            if (parsed.columns.length > 0) {
-                this.$set(this.addData, 'columns', parsed.columns.join(','));
-            }
-            this.$nextTick(() => {
-                if (this.$refs.projectName) {
-                    this.$refs.projectName.focus();
-                }
-            });
-        },
-
-        normalizeAIColumns(value) {
-            if (!value) {
-                return [];
-            }
-            const normalize = (item) => {
-                if (!item) {
-                    return '';
-                }
-                if (typeof item === 'string') {
-                    return item.trim();
-                }
-                if (typeof item === 'object') {
-                    const text = item.name || item.title || item.label || item.value || '';
-                    return typeof text === 'string' ? text.trim() : '';
-                }
-                return String(item).trim();
-            };
-            if (Array.isArray(value)) {
-                return value.map(normalize).filter(Boolean);
-            }
-            if (typeof value === 'string') {
-                return value.split(/[\n\r,，;；|]/).map(item => item.trim()).filter(Boolean);
-            }
-            if (typeof value === 'object') {
-                if (Array.isArray(value.columns)) {
-                    return this.normalizeAIColumns(value.columns);
-                }
-                if (typeof value.columns === 'string') {
-                    return this.normalizeAIColumns(value.columns);
-                }
-            }
-            return [];
-        },
-
-        parseProjectAIContent(content) {
-            const payload = AINormalizeJsonContent(content);
-            if (!payload || typeof payload !== 'object') {
-                return null;
-            }
-            const nameSource = [payload.name, payload.title, payload.project_name].find(item => typeof item === 'string' && item.trim());
-            const columnsSource = payload.columns || payload.lists || payload.stages || payload.columns_list;
-            const columns = this.normalizeAIColumns(columnsSource);
-            if (!nameSource && columns.length === 0) {
-                return null;
-            }
-            return {
-                name: nameSource ? nameSource.trim() : '',
-                columns,
-            };
-        },
-
-        handleProjectAIRender({rawOutput}) {
-            if (!rawOutput) {
-                return '';
-            }
-            const parsed = this.parseProjectAIContent(rawOutput);
-            if (!parsed) {
-                return rawOutput;
-            }
-            const blocks = [];
-            if (parsed.name) {
-                blocks.push(`## ${parsed.name}`);
-            }
-            if (parsed.columns.length > 0) {
-                const lines = parsed.columns.map((column, index) => `${index + 1}. ${column}`);
-                blocks.push(lines.join('\n'));
-            }
-            return blocks.join('\n\n').trim() || rawOutput;
         },
 
         onAddProject() {
@@ -1425,7 +1210,9 @@ export default {
                 if (valid) {
                     this.loadIng++;
                     this.$store.dispatch("call", {
-                        url: 'project/add',
+                        url: 'project/automation/create',
+                        method: 'post',
+                        timeout: 160000,
                         data: this.addData,
                     }).then(({data, msg}) => {
                         $A.messageSuccess(msg);
@@ -1453,11 +1240,6 @@ export default {
             }).finally(_ => {
                 this.projectKeyLoading--;
             });
-        },
-
-        selectChange(id) {
-            const template = this.columns.find(item => item.id === id);
-            this.$set(this.addData, 'columns', (template?.columns || []).join(','));
         },
 
         shortcutEvent(e) {

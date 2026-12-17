@@ -75,9 +75,13 @@ npm run build
 
 This command runs the production frontend build and updates `public/js/build/`. `./cmd local-start` serves the existing static assets from `public/js/build/`; it does not compile Vue source files. After changing files under `resources/assets/js/`, run `npm run build` and refresh the browser to see the updated local page. `./cmd build` and `./cmd prod` are equivalent wrappers for the same frontend asset build.
 
+## Documentation
+
+Start with the [documentation index](./docs/README.md) and [key concepts](./docs/architecture/核心概念.md). The documentation covers current implementation, business workflows, API sources, integrations, operations and proposal status. The documentation index is maintained in Simplified Chinese.
+
 ## Deployment and Operations
 
-Production deployment, operations and upgrade details are maintained in Chinese at [docs/运维/发布/部署手册.md](./docs/运维/发布/部署手册.md).
+Production deployment, operations and upgrade details are maintained in Chinese at [docs/operations/deployment/部署手册.md](./docs/operations/deployment/部署手册.md).
 
 ## License
 

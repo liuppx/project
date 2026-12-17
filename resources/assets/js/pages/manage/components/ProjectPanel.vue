@@ -59,11 +59,12 @@
                             <EDropdownItem command="deleted_task">{{$L('已删除任务')}}</EDropdownItem>
                         </EDropdownMenu>
                         <EDropdownMenu v-else-if="isOwnerOrDeputy" slot="dropdown" class="project-panel-project-menu-dropdown">
+                            <EDropdownItem command="automation">{{$L('项目目标与配置版本')}}</EDropdownItem>
                             <EDropdownItem command="setting">{{$L('项目设置')}}</EDropdownItem>
                             <EDropdownItem command="permissions">{{$L('权限设置')}}</EDropdownItem>
-                            <EDropdownItem command="task_template">{{$L('任务模板')}}</EDropdownItem>
+                            <EDropdownItem v-if="!projectData.automation_config_id" command="task_template">{{$L('任务模板')}}</EDropdownItem>
                             <EDropdownItem command="task_tag">{{$L('任务标签')}}</EDropdownItem>
-                            <EDropdownItem command="workflow">{{$L('工作流设置')}}</EDropdownItem>
+                            <EDropdownItem v-if="!projectData.automation_config_id" command="workflow">{{$L('工作流设置')}}</EDropdownItem>
                             <EDropdownItem command="user" divided>{{$L('成员管理')}}</EDropdownItem>
                             <EDropdownItem command="invite">{{$L('邀请链接')}}</EDropdownItem>
                             <EDropdownItem command="favorite" divided>{{$L(projectData.favorited ? '取消收藏' : '收藏项目')}}</EDropdownItem>
@@ -121,7 +122,7 @@
             <Draggable
                 :list="columnList"
                 :animation="150"
-                :disabled="sortDisabled || isDepartmentReadonly || $isEEUIApp || windowTouch"
+                :disabled="sortDisabled || !!projectData.automation_config_id || isDepartmentReadonly || $isEEUIApp || windowTouch"
                 class="column-list"
                 tag="ul"
                 draggable=".column-item"
@@ -150,7 +151,7 @@
                                 <EDropdownMenu slot="dropdown" class="project-panel-more-dropdown-menu">
                                     <li class="project-panel-more-dropdown-warp">
                                         <ul>
-                                            <EDropdownItem command="title">
+                                            <EDropdownItem v-if="!projectData.automation_config_id" command="title">
                                                 <div class="item">
                                                     <Icon type="md-create" />{{$L('修改')}}
                                                 </div>
@@ -160,7 +161,7 @@
                                                     <Icon type="ios-filing" />{{$L('归档')}}
                                                 </div>
                                             </EDropdownItem>
-                                            <EDropdownItem command="remove">
+                                            <EDropdownItem v-if="!projectData.automation_config_id" command="remove">
                                                 <div class="item">
                                                     <Icon type="md-trash" />{{$L('删除')}}
                                                 </div>
@@ -259,7 +260,7 @@
                         </Draggable>
                     </Scrollbar>
                 </li>
-                <li v-if="!isDepartmentReadonly" :class="['add-column', addColumnShow ? 'show-input' : '']">
+                <li v-if="!isDepartmentReadonly && !projectData.automation_config_id" :class="['add-column', addColumnShow ? 'show-input' : '']">
                     <div class="add-column-text" @click="addColumnOpen">
                         <Icon type="md-add" />{{$L('添加列表')}}
                     </div>
@@ -414,10 +415,11 @@
             :mask-closable="false">
             <Form :model="settingData" v-bind="formOptions" @submit.native.prevent>
                 <FormItem prop="name" :label="$L('项目名称')">
-                    <Input ref="projectName" type="text" v-model="settingData.name" :maxlength="32" :placeholder="$L('必填')"></Input>
+                    <Input ref="projectName" type="text" v-model="settingData.name" :disabled="!!projectData.automation_config_id" :maxlength="32" :placeholder="$L('必填')"></Input>
                 </FormItem>
                 <FormItem prop="desc" :label="$L('项目介绍')">
-                    <Input ref="projectDesc" type="textarea" :autosize="{ minRows: 3, maxRows: 5 }" v-model="settingData.desc" :maxlength="255" :placeholder="`${$L('选填')} (${$L('支持 Markdown 格式')})`"></Input>
+                    <Input ref="projectDesc" type="textarea" :disabled="!!projectData.automation_config_id" :autosize="{ minRows: 3, maxRows: 5 }" v-model="settingData.desc" :maxlength="255" :placeholder="`${$L('选填')} (${$L('支持 Markdown 格式')})`"></Input>
+                    <div v-if="projectData.automation_config_id" class="form-tip">{{$L('名称、说明与分类请在项目目标与配置版本中调整。')}}</div>
                 </FormItem>
                 <FormItem v-if="projectData.template_config && projectData.template_config.archive_condition" :label="$L('项目归档条件')">
                     {{$L(projectData.template_config.archive_condition)}}
@@ -583,6 +585,10 @@
             </div>
         </Modal>
 
+        <DrawerOverlay v-model="automationShow" placement="right" :size="800">
+            <ProjectAutomation v-if="automationShow" :project-id="Number(projectId)" :editable="isOwnerOrDeputy && !isDepartmentReadonly"/>
+        </DrawerOverlay>
+
         <!--任务模板-->
         <DrawerOverlay
             v-model="taskTemplateShow"
@@ -648,6 +654,7 @@ import DrawerOverlay from "../../../components/DrawerOverlay";
 import ProjectTaskTag from "./ProjectTaskTag";
 import ProjectTaskTemplate from "./ProjectTaskTemplate";
 import ProjectWorkflow from "./ProjectWorkflow";
+import ProjectAutomation from "./ProjectAutomation.vue";
 import ProjectPermission from "./ProjectPermission";
 import TaskMenu from "./TaskMenu";
 import TaskDeleted from "./TaskDeleted";
@@ -669,6 +676,7 @@ export default {
         ProjectTaskTag,
         ProjectTaskTemplate,
         ProjectWorkflow,
+        ProjectAutomation,
         ProjectPermission,
         DrawerOverlay,
         ProjectLog,
@@ -684,6 +692,7 @@ export default {
     data() {
         return {
             loading: false,
+            automationShow: false,
 
             nowTime: $A.dayjs().unix(),
             nowInterval: null,
@@ -1197,6 +1206,13 @@ export default {
         'columnList.length'() {
             this.handleColumnDebounce();
         },
+        'projectData.automation_config_id'(version, previous) {
+            if (version && version !== previous) {
+                this.$store.dispatch('getColumns', this.projectId).catch(() => {});
+                this.$store.dispatch('getTaskForProject', this.projectId).catch(() => {});
+                this.getFlowData();
+            }
+        },
         'parentTask.length'() {
             this.handleColumnDebounce();
         },
@@ -1672,6 +1688,9 @@ export default {
                 return;
             }
             switch (name) {
+                case "automation":
+                    this.automationShow = true;
+                    break;
                 case "favorite":
                     this.toggleProjectFavorite();
                     break;

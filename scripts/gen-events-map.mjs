@@ -3,7 +3,7 @@
  * 事件总线注册表生成脚本
  *
  * 扫描前端代码中 mitt 事件总线（resources/assets/js/store/events.js 导出的 emitter）
- * 的 emit/on/off 调用，按事件名聚合生成 docs/开发/生成/前端事件总线映射.md。
+ * 的 emit/on/off 调用，按事件名聚合生成 docs/development/generated/前端事件总线映射.md。
  *
  * 用法: node scripts/gen-events-map.mjs
  * 零第三方依赖（仅 node:fs / node:path）。
@@ -18,7 +18,7 @@ const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 // 扫描范围（相对仓库根目录）
 const SCAN_DIR = 'resources/assets/js';
 // 输出文件（相对仓库根目录）
-const OUTPUT_FILE = 'docs/开发/生成/前端事件总线映射.md';
+const OUTPUT_FILE = 'docs/development/generated/前端事件总线映射.md';
 // 扫描的文件扩展名
 const EXTENSIONS = new Set(['.js', '.vue']);
 // ====================
@@ -100,7 +100,8 @@ out.push('# 前端事件总线注册表');
 out.push('');
 out.push('> **本文件由脚本自动生成，请勿手改。**');
 out.push('>');
-out.push('> - 生成命令: `node scripts/gen-events-map.mjs`');
+out.push('> - 通过 `npm run events:map` 重新生成');
+out.push('> - 来源脚本为 `scripts/gen-events-map.mjs`');
 out.push(`> - 扫描范围: \`${SCAN_DIR}\` 下所有 \`.js\` / \`.vue\` 文件（共 ${files.length} 个）`);
 out.push('> - 事件总线: `resources/assets/js/store/events.js`（mitt 实例）');
 out.push('> - 仅匹配裸 `emitter.emit/on/off(` 调用；`xxx.emitter.emit(`（如 Quill 内部 emitter）不属于本总线，已排除');

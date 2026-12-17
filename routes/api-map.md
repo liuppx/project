@@ -1,8 +1,8 @@
 # API 路由对照表
 
-> 此文件由 `php artisan doc:api-map` 生成，勿手改。
+> 此文件由 `./cmd artisan doc:api-map` 生成，勿手改。
 
-接口总数：329
+接口总数：346
 
 ## 路由规则
 
@@ -10,7 +10,8 @@ API 使用动态路由（见 `routes/web.php`），URL 段映射为控制器方�
 
 - `api/{controller}/{method}` → `{method}()`，如 `api/project/lists` → `ProjectController::lists()`
 - `api/{controller}/{method}/{action}` → `{method}__{action}()`（双下划线连接），如 `api/project/invite/join` → `ProjectController::invite__join()`
-- 路由最多两段，方法名最多一个双下划线
+- 动态路由的方法名最多一个双下划线
+- 自动化项目等显式路由按专用控制器注册，以下对照同时包含这些入口
 
 ## token（AutomationTokenController）
 
@@ -173,10 +174,27 @@ API 使用动态路由（见 `routes/web.php`），URL 段映射为控制器方�
 | api/project/tag/list | tag__list() | get | 标签列表 |
 | api/project/task/ai_apply | task__ai_apply() | post | 采纳AI建议 |
 | api/project/task/ai_dismiss | task__ai_dismiss() | post | 忽略AI建议 |
-| api/project/templates/workflow | workflow() | get | 获取默认交付工作流 |
-| api/project/gates/lists | lists() | get | 获取任务确认关卡 |
-| api/project/gates/save | save() | post | 配置或重新发起任务确认关卡 |
-| api/project/gates/decide | decide() | post | 记录任务确认关卡结论 |
+| api/project/integration/receive | ProjectIntegrationController::receive() | post | 接收签名的 Tester 或 Deployer 证据 |
+| api/project/integration/github | ProjectIntegrationController::github() | post | 接收 GitHub Webhook 并重新核验 PR 与 CI |
+| api/project/automation/one | ProjectAutomationController::one() | get | 获取项目配置版本与迁移依据 |
+| api/project/automation/create | ProjectAutomationController::create() | post | 根据目标自动创建项目 |
+| api/project/automation/propose | ProjectAutomationController::propose() | post | 生成项目配置变更 |
+| api/project/automation/decide | ProjectAutomationController::decide() | post | 审核项目配置变更及存量状态映射 |
+| api/project/execution/one | TaskAutomationController::one() | get | 获取任务执行、证据与审计记录 |
+| api/project/execution/queue | TaskAutomationController::queue() | get | 获取项目待领取执行请求 |
+| api/project/execution/workbench | TaskAutomationController::workbench() | get | 获取需要处理的审核与执行事项 |
+| api/project/execution/plan | TaskAutomationController::plan() | post | 更新任务自动生成的执行约定 |
+| api/project/execution/target | TaskAutomationController::target() | post | 关联目标提交与 PR |
+| api/project/execution/transition | TaskAutomationController::transition() | post | 按任务版本与证据推进工作状态 |
+| api/project/execution/request | TaskAutomationController::request() | post | 建立受限 Agent 执行请求 |
+| api/project/execution/claim | TaskAutomationController::claim() | post | 使用执行身份领取任务 |
+| api/project/execution/report | TaskAutomationController::report() | post | 回传执行状态与摘要 |
+| api/project/execution/pause | TaskAutomationController::pause() | post | 暂停或恢复任务自动化 |
+| api/project/execution/sync | TaskAutomationController::sync() | post | 从 GitHub 重新核验交付证据 |
+| api/project/templates/workflow | ProjectTemplateController::workflow() | get | 获取默认交付工作流 |
+| api/project/gates/lists | TaskDeliveryGateController::lists() | get | 获取任务确认关卡 |
+| api/project/gates/save | TaskDeliveryGateController::save() | post | 配置或重新发起任务确认关卡 |
+| api/project/gates/decide | TaskDeliveryGateController::decide() | post | 记录任务确认关卡结论 |
 
 ## system（SystemController）
 

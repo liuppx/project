@@ -15,6 +15,9 @@ use App\Http\Controllers\Api\AssistantController;
 use App\Http\Controllers\Api\ProjectController;
 use App\Http\Controllers\Api\ProjectTemplateController;
 use App\Http\Controllers\Api\TaskDeliveryGateController;
+use App\Http\Controllers\Api\ProjectAutomationController;
+use App\Http\Controllers\Api\TaskAutomationController;
+use App\Http\Controllers\Api\ProjectIntegrationController;
 use App\Http\Controllers\Api\ComplaintController;
 use App\Http\Controllers\Api\SearchController;
 use App\Http\Controllers\Api\AppsController;
@@ -51,6 +54,11 @@ Route::prefix('api')->middleware(['webapi'])->group(function () {
     Route::any('users/{method}',                        UsersController::class);
     Route::any('users/{method}/{action}',               UsersController::class);
     // 项目
+    Route::post('project/integration/{method}', ProjectIntegrationController::class)->where('method', 'receive|github');
+    Route::get('project/automation/one', ProjectAutomationController::class)->defaults('method', 'one');
+    Route::post('project/automation/{method}', ProjectAutomationController::class)->where('method', 'create|propose|decide');
+    Route::get('project/execution/{method}', TaskAutomationController::class)->where('method', 'one|queue|workbench');
+    Route::post('project/execution/{method}', TaskAutomationController::class)->where('method', 'plan|target|transition|request|claim|report|pause|sync');
     Route::get('project/templates/{method}', ProjectTemplateController::class);
     Route::get('project/gates/lists', TaskDeliveryGateController::class)->defaults('method', 'lists');
     Route::post('project/gates/save', TaskDeliveryGateController::class)->defaults('method', 'save');

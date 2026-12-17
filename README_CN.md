@@ -100,9 +100,13 @@ public/manifest.json
 
 该命令会执行前端生产构建并更新 `public/js/build/`。`./cmd local-start` 只服务 `public/js/build/` 中已有的静态资源，不会自动编译 Vue 源码。修改 `resources/assets/js/` 后，需要执行 `npm run build` 并刷新浏览器，才能在本地页面看到更新。`./cmd build` 和 `./cmd prod` 是同类前端构建封装命令。
 
+## 项目文档
+
+从[文档入口](./docs/README.md)和[核心概念](./docs/architecture/核心概念.md)开始，按业务使用、开发接入或运维发布选择阅读路径。当前实现、后续方案与生产验证状态分别标明。
+
 ## 生产部署和运维
 
-生产部署、运维和升级细节统一维护在中文文档：[docs/运维/发布/部署手册.md](./docs/运维/发布/部署手册.md)。
+生产部署、运维和升级细节统一维护在中文文档：[docs/operations/deployment/部署手册.md](./docs/operations/deployment/部署手册.md)。
 
 ## License
 

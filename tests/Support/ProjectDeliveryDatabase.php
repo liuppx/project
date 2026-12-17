@@ -1,0 +1,164 @@
+<?php
+
+namespace Tests\Support;
+
+use App\Models\User;
+use App\Services\RequestContext;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Schema;
+
+trait ProjectDeliveryDatabase
+{
+    protected function setUp(): void
+    {
+        parent::setUp();
+        RequestContext::clean();
+        request()->attributes->remove('automation_token');
+        config()->set('database.connections.delivery_test', ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => '']);
+        DB::setDefaultConnection('delivery_test');
+        Event::fake();
+        Schema::create('projects', function (Blueprint $table) {
+            $table->id();
+            $table->string('name')->default('Test');
+            $table->integer('userid')->default(1);
+            $table->string('desc')->default('');
+            $table->timestamp('archived_at')->nullable();
+            $table->softDeletes();
+            $table->timestamps();
+        });
+        Schema::create('project_tasks', function (Blueprint $table) {
+            $table->id();
+            $table->integer('project_id')->default(1);
+            $table->integer('parent_id')->default(0);
+            $table->integer('column_id')->default(1);
+            $table->integer('dialog_id')->default(0);
+            $table->integer('flow_item_id')->default(1);
+            $table->integer('sort')->default(0);
+            $table->string('flow_item_name')->default('start|待处理|');
+            $table->string('name')->default('交付测试');
+            $table->string('loop')->default('');
+            $table->timestamp('loop_at')->nullable();
+            $table->timestamp('complete_at')->nullable();
+            $table->timestamp('archived_at')->nullable();
+            $table->timestamp('start_at')->nullable();
+            $table->timestamp('end_at')->nullable();
+            $table->softDeletes();
+            $table->timestamps();
+        });
+        $migration = require database_path('migrations/2026_12_03_000001_add_project_template_config.php');
+        Schema::create('project_columns', function (Blueprint $table) {
+            $table->id();
+            $table->integer('project_id');
+            $table->string('name');
+            $table->integer('sort')->default(0);
+            $table->softDeletes();
+            $table->timestamps();
+        });
+        Schema::create('project_users', function (Blueprint $table) {
+            $table->id();
+            $table->integer('project_id');
+            $table->integer('userid');
+            $table->integer('owner');
+            $table->timestamp('top_at')->nullable();
+            $table->integer('sort')->default(0);
+            $table->timestamps();
+        });
+        Schema::create('project_task_users', function (Blueprint $table) {
+            $table->id();
+            $table->integer('project_id')->default(1);
+            $table->integer('task_id');
+            $table->integer('userid');
+            $table->integer('owner')->default(1);
+            $table->timestamps();
+        });
+        Schema::create('project_permissions', function (Blueprint $table) {
+            $table->id();
+            $table->integer('project_id');
+            $table->text('permissions');
+            $table->timestamps();
+        });
+        Schema::create('project_flows', function (Blueprint $table) {
+            $table->id();
+            $table->integer('project_id');
+            $table->string('name')->default('Default');
+            $table->timestamps();
+        });
+        Schema::create('project_flow_items', function (Blueprint $table) {
+            $table->id();
+            $table->integer('project_id')->default(1);
+            $table->integer('flow_id')->default(1);
+            $table->string('name');
+            $table->string('status');
+            $table->string('color')->default('');
+            $table->json('turns');
+            $table->json('userids')->default('[]');
+            $table->string('usertype')->default('add');
+            $table->integer('userlimit')->default(0);
+            $table->integer('columnid')->default(0);
+            $table->integer('sort')->default(0);
+            $table->timestamps();
+        });
+        $migration->up();
+        (require database_path('migrations/2026_12_17_000001_create_project_automation.php'))->up();
+        Schema::create('project_logs', function (Blueprint $table) {
+            $table->id();
+            $table->integer('project_id');
+            $table->integer('column_id')->nullable();
+            $table->integer('task_id');
+            $table->integer('userid');
+            $table->string('detail');
+            $table->text('record')->nullable();
+            $table->timestamps();
+        });
+        Schema::create('project_task_flow_changes', function (Blueprint $table) {
+            $table->id();
+            $table->integer('task_id');
+            $table->integer('userid');
+            $table->integer('before_flow_item_id');
+            $table->string('before_flow_item_name');
+            $table->integer('after_flow_item_id');
+            $table->string('after_flow_item_name');
+            $table->timestamps();
+        });
+        Schema::create('settings', function (Blueprint $table) {
+            $table->id();
+            $table->string('name');
+            $table->text('setting')->nullable();
+            $table->timestamps();
+        });
+        Schema::create('project_task_templates', function (Blueprint $table) {
+            $table->id();
+            $table->integer('project_id');
+            $table->integer('userid');
+            $table->string('name');
+            $table->string('title');
+            $table->text('content');
+            $table->integer('is_default');
+            $table->integer('sort');
+            $table->integer('use_count');
+            $table->timestamps();
+        });
+        DB::table('projects')->insert(['id' => 1, 'userid' => 1]);
+        DB::table('project_columns')->insert(['id' => 1, 'project_id' => 1, 'name' => '研发']);
+        DB::table('project_users')->insert([
+            ['project_id' => 1, 'userid' => 1, 'owner' => 1],
+            ['project_id' => 1, 'userid' => 2, 'owner' => 0],
+            ['project_id' => 1, 'userid' => 3, 'owner' => 0],
+        ]);
+        DB::table('project_flows')->insert(['id' => 1, 'project_id' => 1]);
+        foreach ([[1, '待处理', 'start', [2]], [2, '待验收', 'test', [1,3]], [3, '已完成', 'end', [1]]] as [$id, $name, $status, $turns]) {
+            DB::table('project_flow_items')->insert(['id' => $id, 'name' => $name, 'status' => $status, 'turns' => json_encode($turns)]);
+        }
+        DB::table('project_tasks')->insert(['id' => 1]);
+        DB::table('project_task_users')->insert(['task_id' => 1, 'userid' => 2]);
+        RequestContext::save('auth', User::fillInstance(['userid' => 2]));
+    }
+
+    protected function tearDown(): void
+    {
+        RequestContext::clean();
+        parent::tearDown();
+    }
+}

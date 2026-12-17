@@ -7,7 +7,7 @@
                 :disabled="taskId === 0"
                 :task="taskDetail"
                 :load-status="taskDetail.loading === true"
-                @on-update="getLogLists"/>
+                @on-update="refreshAutomation"/>
         </div>
         <div
             v-if="taskDetail.flow_item_name"
@@ -166,7 +166,8 @@
                     :readonly="isDepartmentReadonly"
                     @on-history="onHistory"
                     @on-blur="updateBlur('content', $event)"/>
-                <TaskDeliveryGates :task="taskDetail" :readonly="isDepartmentReadonly || !!taskDetail.archived_at" @on-update="getLogLists"/>
+                <TaskAgentExecution ref="agentExecution" :task="taskDetail" :readonly="isDepartmentReadonly || !!taskDetail.archived_at" @managed="automationManaged = $event" @on-update="refreshAutomation"/>
+                <TaskDeliveryGates ref="deliveryGates" :managed="automationManaged" :task="taskDetail" :readonly="isDepartmentReadonly || !!taskDetail.archived_at" @on-update="getLogLists"/>
                 <Form class="items" label-position="left" label-width="auto" @submit.native.prevent>
                     <FormItem v-if="getTag.length > 0 || tagForce">
                         <div class="item-label" slot="label">
@@ -580,6 +581,7 @@ import ResizeLine from "../../../components/ResizeLine.vue";
 import TaskContentHistory from "./TaskContentHistory.vue";
 import TaskTagAdd from "./ProjectTaskTag/add.vue";
 import TaskDeliveryGates from "./TaskDeliveryGates.vue";
+import TaskAgentExecution from "./TaskAgentExecution.vue";
 import emitter from "../../../store/events";
 import resizeObserver from "../../../directives/resize-observer";
 
@@ -587,6 +589,7 @@ export default {
     name: "TaskDetail",
     components: {
         TaskDeliveryGates,
+        TaskAgentExecution,
         ResizeLine,
         TaskTagAdd,
         TaskContentHistory,
@@ -631,6 +634,7 @@ export default {
     data() {
         return {
             ready: false,
+            automationManaged: false,
 
             taskDetail: {},
             taskDialogWidth: $A.getStorageInt('task.dialogWidth', -1),
@@ -1624,6 +1628,19 @@ export default {
                 $A.modalError(msg);
                 this.addsubLoad--;
             });
+        },
+
+        async refreshAutomation() {
+            const taskId = this.taskDetail.id;
+            try {
+                await this.$store.dispatch('getTaskOne', taskId);
+                if (taskId !== this.taskDetail.id) return;
+                await Promise.all([
+                    this.$refs.agentExecution?.load(),
+                    this.$refs.deliveryGates?.loadGates(),
+                ]);
+                this.getLogLists();
+            } catch ({msg}) { $A.messageError(msg); }
         },
 
         getLogLists() {

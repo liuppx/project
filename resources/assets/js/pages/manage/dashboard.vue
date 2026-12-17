@@ -16,6 +16,7 @@
                 <span>{{$L('服务器时间')}}:</span>
                 <span>{{$A.daytz().format('YYYY-MM-DD HH:mm:ss')}}</span>
             </div>
+            <AgentWorkbench/>
             <div class="dashboard-desc">
                 <span>{{$L('以下是你当前的任务统计数据')}}</span>
                 <transition name="dashboard-load">
@@ -108,11 +109,12 @@
 <script>
 import {mapGetters, mapState} from "vuex";
 import TaskMenu from "./components/TaskMenu";
+import AgentWorkbench from "./components/AgentWorkbench.vue";
 import emitter from "../../store/events";
 
 const hiddenCaches = []
 export default {
-    components: {TaskMenu},
+    components: {TaskMenu, AgentWorkbench},
     data() {
         return {
             nowTime: $A.dayjs().unix(),

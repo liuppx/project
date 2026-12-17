@@ -282,6 +282,7 @@ class IndexController extends InvokeController
         Task::deliver(new ManticoreSyncTask());
         // AI 任务建议
         Task::deliver(new AiTaskLoopTask());
+        Task::deliver(new \App\Tasks\ProjectAutomationReconcileTask());
 
         return "success";
     }

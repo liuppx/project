@@ -507,9 +507,12 @@ class Project extends AbstractModel
      * @param $flows
      * @return mixed
      */
-    public function addFlow($flows)
+    public function addFlow($flows, bool $generated = false)
     {
-        return AbstractModel::transaction(function() use ($flows) {
+        if ($this->automation_config_id && !$generated) {
+            throw new ApiException('此项目的工作流由 Agent 维护，请提交目标变更');
+        }
+        return AbstractModel::transaction(function() use ($flows, $generated) {
             $projectFlow = ProjectFlow::whereProjectId($this->id)->first();
             if (empty($projectFlow)) {
                 $projectFlow = ProjectFlow::createInstance([
@@ -572,6 +575,7 @@ class Project extends AbstractModel
                     'userlimit' => $userlimit,
                     'columnid' => $columnid,
                     'gate_role' => $gateRole,
+                    'workflow_key' => $generated ? ($item['workflow_key'] ?? null) : null,
                 ], [], $isInsert);
                 if ($flow) {
                     $ids[] = $flow->id;

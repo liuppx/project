@@ -1,6 +1,14 @@
 <?php
 
 return [
+    'project_automation' => [
+        'run_ttl' => (int) env('PROJECT_AGENT_RUN_TTL', 1800),
+        'github_token' => env('PROJECT_GITHUB_TOKEN', ''),
+        'github_secret' => env('PROJECT_GITHUB_WEBHOOK_SECRET', ''),
+        'tester_secret' => env('PROJECT_TESTER_WEBHOOK_SECRET', ''),
+        'deployer_secret' => env('PROJECT_DEPLOYER_WEBHOOK_SECRET', ''),
+        'observation_seconds' => (int) env('PROJECT_DEPLOY_OBSERVATION_SECONDS', 600),
+    ],
 
     // 访问令牌允许的最大有效期与签名时间窗口。
     'automation_token_max_days' => env('AUTOMATION_TOKEN_MAX_DAYS', 90),

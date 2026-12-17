@@ -1,32 +1,61 @@
-# Project 文档索引
+# Project 文档
 
-本目录是 Project 的工程文档入口。按文档用途组织，不按服务重复建立平行目录；文档状态和迁移规则见 [文档目录规划](./文档目录规划.md)。
+Project 负责项目、任务、文件协作、成员权限和交付审核。本目录面向产品维护者、开发者、审核者和运维人员，说明当前仓库的实现、协议、操作与后续方案。产品概览和本地快速开始见[项目首页](../README_CN.md)。
 
-## 当前推荐阅读
+## 按任务阅读
 
-- [架构](./架构/README.md)：系统边界、领域模型和当前运行基线。
-- [协议](./协议/README.md)：跨模块、跨服务的 API、存储和鉴权契约。
-- [功能](./功能/README.md)：用户可见功能的行为和使用说明。
-- [集成](./集成/README.md)：Node、智能体、OnlyOffice、PlantUML 等外部服务接入。
-- [运维](./运维/README.md)：部署、升级、存储迁移、备份和故障恢复。
-- [开发](./开发/README.md)：本地调试、脚本和生成式参考资料。
+| 读者任务 | 推荐顺序 |
+| --- | --- |
+| 第一次了解 Project | [核心概念](./architecture/核心概念.md) → [系统架构](./architecture/系统架构.md) → [业务能力](./business/README.md) |
+| 使用 AI 协作并审核交付 | [AI 协作交付](./business/AI协作交付.md) → [自动化执行协议](./protocols/项目自动化执行协议-v1.md) → [交付证据协议](./protocols/项目交付证据协议-v1.md) |
+| 接入 Agent 或业务 API | [身份与授权](./identity/README.md) → [API 入口和契约](./openapi/README.md) → [外部系统集成](./integrations/README.md) |
+| 修改和验证代码 | [开发与验证](./development/README.md) → [自动化交付架构](./architecture/项目自动化交付.md) → [文档维护指南](./development/文档维护指南.md) |
+| 部署、升级或排查存储 | [运维入口](./operations/README.md) → [部署与升级](./operations/deployment/README.md) → [存储迁移](./operations/storage/README.md) |
+| 评审后续演进 | [提案及实施状态](./proposals/README.md)，结合对应当前正文核对差异 |
 
-## 方案与历史
+## 目录职责
 
-- [决策记录](./决策记录/README.md)：已批准的重要技术取舍及其替代方案。
-- [提案](./提案/README.md)：尚未批准或尚未落地的设计，不作为生产依据。
-- [历史归档](./历史归档/README.md)：被替代或废弃的内容，仅供背景参考。
+| 目录 | 职责与入口 |
+| --- | --- |
+| [architecture/](./architecture/README.md) | 核心概念、当前系统边界、数据结构与自动化实现 |
+| [business/](./business/README.md) | 项目协作、任务交付与文件等业务行为 |
+| [identity/](./identity/README.md) | 登录、身份认证及访问授权的阅读入口 |
+| [integrations/](./integrations/README.md) | Agent Runtime、GitHub、Tester、Deployer 和 PlantUML 的连接关系 |
+| [openapi/](./openapi/README.md) | HTTP API 的查找方式、公共约定和已有契约入口，目前没有覆盖全部接口的 OpenAPI 文件 |
+| [operations/](./operations/README.md) | 运行配置、部署、升级、恢复、存储迁移与工程脚本 |
+| [protocols/](./protocols/README.md) | 访问令牌、运行时、存储、执行与证据的版本化协议 |
+| [development/](./development/README.md) | 本项目专属的开发门禁、验证记录、文档维护及生成资料 |
+| [proposals/](./proposals/README.md) | 本项目专属的已确认待实施方案和待评审演进设计 |
+| [archive/](./archive/README.md) | 本项目专属的历史资料及其替代文档 |
 
-## 生态边界
+只为已有内容建立目录。客户端指南和独立决策记录尚无单独正文，因此本次不建立相应目录。
 
-Project 是 YeYing 生态中的项目、任务、文件协作和团队工作流系统，拥有项目权限、任务状态和业务上下文；智能体安装、运行控制和社区发布目录属于相邻服务。跨系统边界以社区产品架构为总纲：
+## 权威来源
 
-- [社区产品架构](https://github.com/yeying-community/books/blob/main/yeying/社区产品架构.md)
+| 信息 | 权威来源 |
+| --- | --- |
+| 术语与对象边界 | [核心概念](./architecture/核心概念.md) |
+| 系统职责与数据关系 | [系统架构](./architecture/系统架构.md)、[数据结构](./architecture/数据结构.md)及实际模型和 migration |
+| 业务规则与用户流程 | [业务能力](./business/README.md)，产品内 AI 使用说明另按 [ai-kb 规则](../resources/ai-kb/README.md)维护 |
+| 登录与权限 | [身份与授权](./identity/README.md)、[访问令牌协议](./protocols/访问令牌协议-v1.md)及服务端权限校验 |
+| HTTP 路由与字段 | [API 入口](./openapi/README.md)、[生成式路由对照](../routes/api-map.md)、控制器注释和对应版本协议 |
+| 跨组件语义 | [协议目录](./protocols/README.md)，集成文档链接协议并说明配置 |
+| 配置、部署与恢复 | [.env.template](../.env.template)、[config/dootask.php](../config/dootask.php)与[运维手册](./operations/README.md) |
+| 实施与验证状态 | 对应实现正文和[验证记录](./development/项目自动化验证记录.md) |
+| 社区共同行为 | 社区书籍中的[文档规范](https://github.com/yeying-community/book/blob/main/yeying/specification/PROJECT_DOCS.md)和[任务管理规范](https://github.com/yeying-community/book/blob/main/yeying/specification/TASK_MANAGEMENT.md) |
 
-## 维护约定
+协议中的预期行为须结合实现与验证状态阅读。若发现源码、契约与文档冲突，应记录差异并在同一变更中修正。
 
-- 新增文档按 [文档目录规划](./文档目录规划.md) 选择目录，并加入本索引或对应目录索引。
-- 当前有效文档必须标注负责人和最后验证日期；草案、已废弃和历史文档必须显式标注状态。
-- 生成式文档只能由对应脚本更新，不能手工修改生成内容。
-- 涉及用户可见功能或 API 行为的变更，按文档规划检查 `resources/ai-kb/` 同步要求。
-- `scripts/` 下脚本的用途和维护约定见 [scripts 脚本说明](./scripts-specification.md)。
+## 文档状态
+
+- **当前实现**描述当前仓库已有代码及其边界。该状态本身不证明已经部署或完成真实环境验收。
+- **已确认待实施**用于已获确认、仍有实施或验收事项的方案。已实现部分链接当前正文。
+- **待评审**用于尚无批准依据的建议。
+- **实验性**用于明确标注适用条件和限制的试验内容。
+- **已废弃**标注替代来源，**历史文档**保存在 `archive/`，供追溯背景。
+
+本轮自动化项目能力已有服务端、界面和内部回归。外部 Runtime 消费器、真实 Tester/Deployer 联调和生产部署仍未完成，端到端用例因本地服务连接失败尚未进入产品断言，详见[验证记录](./development/项目自动化验证记录.md)。
+
+## 维护方式
+
+新增、移动或删除文档时，同步所属索引、根 README、代码及生成器中的路径，并检查相关跨仓库引用。一个主题保留一个权威正文，其他位置链接引用。详细的本项目落位、状态和验证方法见[文档维护指南](./development/文档维护指南.md)。文档发布到 Project 文件柜需按社区发布流程单独执行，本次仅整理 Git 编辑源。

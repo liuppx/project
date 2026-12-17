@@ -269,7 +269,12 @@ class AbstractModel extends Model
     public function updateInstance(array $param)
     {
         foreach ($param AS $k => $v) {
-            if (is_array($v)) {
+            // Eloquent JSON casts expect the native value and encode it when
+            // assigning.  Encoding an array here first stores a JSON string
+            // inside the JSON column, so reading it back returns a string
+            // instead of the original array.  Keep native arrays for casted
+            // attributes and retain the legacy encoding for uncast columns.
+            if (is_array($v) && !$this->hasCast($k, ['array', 'json', 'object', 'collection', 'encrypted:array', 'encrypted:collection', 'encrypted:json', 'encrypted:object'])) {
                 $v = Base::array2json($v);
             }
             $this->$k = $v;

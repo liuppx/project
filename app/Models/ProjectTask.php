@@ -5,6 +5,7 @@ namespace App\Models;
 use App\Module\Timer;
 use App\Module\ProjectWorkflow;
 use App\Module\TaskDeliveryGate;
+use App\Module\TaskAutomation;
 use DB;
 use Arr;
 use Request;
@@ -613,6 +614,7 @@ class ProjectTask extends AbstractModel
         }
         //
         return AbstractModel::transaction(function () use ($assist, $times, $subtasks, $content, $owner, $task, $visibility_userids) {
+            \App\Module\ProjectAutomation::lockTaskColumn((int) $task->project_id, (int) $task->column_id);
             $task->save();
             $owner = array_values(array_unique($owner));
             foreach ($owner as $uid) {
@@ -675,6 +677,7 @@ class ProjectTask extends AbstractModel
                 }
             }
             $task->addLog("创建{任务}");
+            \App\Module\TaskAutomation::initialize($task);
             return $task;
         });
     }
@@ -693,6 +696,9 @@ class ProjectTask extends AbstractModel
     {
         //
         AbstractModel::transaction(function () use ($data, &$updateMarking) {
+            if (Arr::exists($data, 'column_id')) {
+                \App\Module\ProjectAutomation::lockTaskColumn((int) $this->project_id, (int) $data['column_id']);
+            }
             // 与关卡决策共用任务行锁，读取最新关卡结果后再检查流转。
             $locked = self::whereId($this->id)->lockForUpdate()->first();
             if ($locked) {
@@ -706,10 +712,12 @@ class ProjectTask extends AbstractModel
                     throw new ApiException('任务状态已更新，请刷新后重试');
                 }
             }
+            \App\Module\TaskAutomation::assertWritable($this);
             $contentChanged = Arr::exists($data, 'content')
                 && $this->content?->getContentInfo()['content'] !== $data['content'];
             $nameChanged = Arr::exists($data, 'name') && $this->name !== $data['name'];
             if ($contentChanged || $nameChanged) {
+                \App\Module\TaskAutomation::contentChanged($this);
                 if ($this->complete_at && $this->delivery_gates) {
                     throw new ApiException('请先重新打开任务再修改已验收内容');
                 }
@@ -1190,6 +1198,12 @@ class ProjectTask extends AbstractModel
                 }
             }
             $this->save();
+            if (isset($flowData) && \App\Models\ProjectTaskAutomation::whereTaskId($this->id)->exists()) {
+                \App\Module\TaskAutomation::event($this, 'task.state', [
+                    'before' => $flowData['flow_item_id'], 'after' => $this->flow_item_id,
+                    'workflow_key' => ProjectFlowItem::find($this->flow_item_id)?->workflow_key,
+                ]);
+            }
         });
         return true;
     }
@@ -1295,6 +1309,7 @@ class ProjectTask extends AbstractModel
         }
 
         return AbstractModel::transaction(function () use ($source) {
+            \App\Module\ProjectAutomation::lockTaskColumn((int) $source->project_id, (int) $source->column_id);
             // 复制任务（使用最新数据，避免复制临时字段）
             $task = $source->replicate();
             $task->dialog_id = 0;
@@ -1302,10 +1317,17 @@ class ProjectTask extends AbstractModel
             $task->archived_userid = 0;
             $task->archived_follow = 0;
             $task->complete_at = null;
+            if ($source->project->automation_config_id) {
+                $start = ProjectFlowItem::whereProjectId($source->project_id)->where('workflow_key', 'triage')->firstOrFail();
+                $task->flow_item_id = $start->id;
+                $task->flow_item_name = self::formatFlowItemName($start);
+                $task->delivery_gates = null;
+            }
             $task->created_at = Carbon::now();
             $task->save();
             TaskDeliveryGate::invalidate($task, array_keys(TaskDeliveryGate::KINDS));
             $task->save();
+            \App\Module\TaskAutomation::initialize($task);
             // 复制任务内容
             if ($source->content) {
                 $tmp = $source->content->replicate();
@@ -1645,7 +1667,7 @@ class ProjectTask extends AbstractModel
                     return; // 本来就未完成
                 }
                 $this->complete_at = null;
-                TaskDeliveryGate::invalidate($this, ['deployment', 'acceptance']);
+                TaskAutomation::reopened($this);
                 $this->addLog("标记{任务}未完成");
                 if ($addMsg) {
                     WebSocketDialogMsg::sendMsg(null, $this->dialog_id, 'notice', [
@@ -2166,11 +2188,16 @@ class ProjectTask extends AbstractModel
     public function moveTask(int $projectId, int $columnId, int $flowItemId = 0, array $owner = [], array $assist = [], ?string $completed = null)
     {
         AbstractModel::transaction(function () use ($projectId, $columnId, $flowItemId, $owner, $assist, $completed) {
+            \App\Module\ProjectAutomation::lockTaskColumn($projectId, $columnId);
             $locked = self::whereId($this->id)->lockForUpdate()->firstOrFail();
             if ($locked->flow_item_id != $this->flow_item_id || $locked->project_id != $this->project_id) {
                 throw new ApiException('任务状态已更新，请刷新后重试');
             }
             $this->delivery_gates = $locked->delivery_gates;
+            \App\Module\TaskAutomation::assertWritable($this);
+            \App\Module\ProjectAutomation::assertTaskTransfer(
+                Project::findOrFail($this->project_id), Project::findOrFail($projectId)
+            );
             if ($flowItemId) {
                 $target = ProjectFlowItem::whereProjectId($projectId)->find($flowItemId);
                 if (!$target) {

@@ -12,7 +12,7 @@
 #   chunks         实际起草后填入的 chunk id 清单（增量）
 
 version: 1
-last_updated: 2026-06-09
+last_updated: 2026-12-17
 
 features:
 
@@ -26,6 +26,7 @@ features:
     owner: ~
     status: drafted
     chunks:
+      - dashboard.agent-review.howto
       - dashboard.entry.menu-map
       - dashboard.concept
       - dashboard.today.howto
@@ -141,6 +142,7 @@ features:
     owner: ~
     status: drafted
     chunks:
+      - project.automation.howto
       - project.create.howto
       - project.update.howto
       - project.archive-delete.howto
@@ -184,6 +186,7 @@ features:
       - task.edit.howto.basic
       - task.complete.howto
       - task.delivery-gates.howto
+      - task.agent-execution.howto
       - task.move.howto.column
       - task.move.howto.cross-project
       - task.sort.howto

@@ -9,6 +9,7 @@
         "build": "./cmd prod",
         "lint": "eslint resources/assets/js",
         "check:lang": "node scripts/check-language.mjs",
+        "check:docs": "node scripts/check-docs.mjs",
         "events:map": "node scripts/gen-events-map.mjs"
     },
     "author": {
