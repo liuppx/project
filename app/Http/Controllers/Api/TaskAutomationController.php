@@ -89,7 +89,8 @@ class TaskAutomationController extends AbstractController
         if (!$token instanceof AutomationToken) {
             throw new ApiException('领取执行任务需要使用项目范围的访问令牌');
         }
-        return Base::retSuccess('保存成功', TaskAgentExecution::claim($task, (int) Request::input('run_id'), $token, (array) Request::input('identity', [])));
+        return Base::retSuccess('保存成功', TaskAgentExecution::claim($task, (int) Request::input('run_id'), $token,
+            (array) Request::input('identity', []), (string) Request::input('claim_id')));
     }
 
     /** @api {post} api/project/execution/report 回传执行状态与摘要 */

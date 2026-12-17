@@ -196,6 +196,11 @@ class AutomationTokenService
             self::forbidStandardRequest($token, $request);
         }
         $resource = substr($path, 4);
+        if ($token->allowsScope(AutomationToken::SCOPE_AGENT_EXECUTION)) {
+            if (!self::allowsAgentExecutionRequest($request, $resource)) {
+                self::forbidStandardRequest($token, $request, 'agent_execution');
+            }
+        }
         if ($resource === 'project/lists') {
             RequestContext::save('access_token_project_ids', $token->project_ids);
             return;
@@ -233,6 +238,35 @@ class AutomationTokenService
             return;
         }
         self::forbidStandardRequest($token, $request);
+    }
+
+    /**
+     * Agent execution tokens can only read a task execution context and claim or
+     * report a run. Other project and file operations require the regular user token.
+     */
+    private static function allowsAgentExecutionRequest(Request $request, string $resource): bool
+    {
+        $method = strtoupper($request->method());
+        if ($method === 'GET' && in_array($resource, [
+            'project/task/one', 'project/task/content', 'project/task/flow', 'project/task/files',
+            'project/task/filedetail', 'project/task/filedown', 'project/execution/one',
+        ], true)) {
+            return true;
+        }
+
+        if ($method === 'GET' && $resource === 'dialog/msg/list') {
+            $taskId = intval($request->input('task_id'));
+            $dialogId = intval($request->input('dialog_id'));
+            if ($taskId <= 0 || $dialogId <= 0) {
+                return false;
+            }
+            $task = ProjectTask::findForDepartmentView($taskId, null);
+            return (int) $task->dialog_id === $dialogId;
+        }
+
+        return $method === 'POST' && in_array($resource, [
+            'project/execution/claim', 'project/execution/report',
+        ], true);
     }
 
     /**

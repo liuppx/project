@@ -51,14 +51,29 @@ class TaskAgentExecution
         });
     }
 
-    public static function claim(ProjectTask $task, int $runId, AutomationToken $token, array $identity): array
+    public static function claim(ProjectTask $task, int $runId, AutomationToken $token, array $identity, string $claimId): array
     {
-        return AbstractModel::transaction(function () use ($task, $runId, $token, $identity) {
+        return AbstractModel::transaction(function () use ($task, $runId, $token, $identity, $claimId) {
             $task = ProjectTask::whereId($task->id)->lockForUpdate()->firstOrFail();
             $run = ProjectAgentRun::whereTaskId($task->id)->lockForUpdate()->findOrFail($runId);
             $record = TaskAutomation::current($task, (int) $run->task_revision);
-            if (!$token->allowsProject((int) $task->project_id) || $run->status !== 'queued' || $run->expires_at->isPast()
+            $claimId = trim($claimId) === '' ? bin2hex(random_bytes(16)) : ProjectAutomationSchema::text($claimId, 1, 100);
+            $claimHash = hash('sha256', $claimId);
+            if (!$token->allowsProject((int) $task->project_id) || $run->expires_at->isPast()
                 || $record->paused || $task->complete_at || $task->archived_at) {
+                throw new ApiException('执行请求已领取、已失效或未获授权');
+            }
+
+            if ($run->status === 'running' && (int) $run->token_id === (int) $token->id
+                && $run->claim_request_hash && hash_equals($run->claim_request_hash, $claimHash)) {
+                $secret = self::claimSecret($run, $token, $claimId);
+                if (!$run->secret_hash || !hash_equals($run->secret_hash, hash('sha256', $secret))) {
+                    throw new ApiException('执行密钥无法恢复，请等待运行过期后重试');
+                }
+                return ['run' => $run, 'run_secret' => $secret];
+            }
+
+            if ($run->status !== 'queued') {
                 throw new ApiException('执行请求已领取、已失效或未获授权');
             }
             $identity = array_intersect_key($identity, array_flip(['client', 'model', 'session_id', 'archive_url', 'model_missing_reason']));
@@ -75,11 +90,12 @@ class TaskAgentExecution
             if (strlen(json_encode($identity)) > 4000) {
                 throw new ApiException('执行身份信息过长');
             }
-            $secret = bin2hex(random_bytes(32));
+            $secret = self::claimSecret($run, $token, $claimId);
             $run->claimed_by = $token->userid;
             $run->token_id = $token->id;
             $run->identity = $identity;
             $run->secret_hash = hash('sha256', $secret);
+            $run->claim_request_hash = $claimHash;
             $run->status = 'running';
             $run->save();
             $target = ProjectFlowItem::whereProjectId($task->project_id)->where('workflow_key', 'running')->firstOrFail();
@@ -89,6 +105,15 @@ class TaskAgentExecution
             TaskAutomation::event($task, 'run.claimed', ['run_id' => $run->id, 'identity' => $identity]);
             return ['run' => $run, 'run_secret' => $secret];
         });
+    }
+
+    private static function claimSecret(ProjectAgentRun $run, AutomationToken $token, string $claimId): string
+    {
+        $key = (string) config('app.key');
+        if ($key === '') {
+            throw new ApiException('执行密钥服务暂不可用');
+        }
+        return hash_hmac('sha256', implode("\n", ['project-agent-run', $run->id, $token->id, $claimId]), $key);
     }
 
     public static function report(ProjectTask $task, int $runId, AutomationToken $token, string $secret, string $status, string $summary, string $key): ProjectAgentRun

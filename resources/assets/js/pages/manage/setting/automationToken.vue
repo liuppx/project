@@ -37,9 +37,10 @@
                 </FormItem>
                 <FormItem :label="$L('权限范围')">
                     <CheckboxGroup v-model="form.scopes">
-                        <Checkbox label="file_cabinet">{{$L('文件柜')}}</Checkbox>
+                        <Checkbox label="file_cabinet" :disabled="form.scopes.includes('agent_execution')">{{$L('文件柜')}}</Checkbox>
+                        <Checkbox label="agent_execution" :disabled="form.scopes.includes('file_cabinet')">{{$L('Agent 执行')}}</Checkbox>
                     </CheckboxGroup>
-                    <div class="scope-tip">{{$L('不勾选文件柜时，令牌不能调用文件柜 API。')}}</div>
+                    <div class="scope-tip">{{$L('文件柜与 Agent 执行令牌需分别创建。Agent 执行令牌仅能读取任务上下文、领取运行和回报状态。')}}</div>
                 </FormItem>
                 <Alert type="warning" show-icon>{{$L('令牌仅能访问所选项目，并沿用当前用户在项目和文件柜中的权限。')}}</Alert>
                 <FormItem :label="$L('有效期')">
@@ -162,8 +163,11 @@ export default {
             return {active: 'success', disabled: 'default', expired: 'error'}[status] || 'default'
         },
         scopeText(token) {
-            const labels = [this.$L('项目任务')]
-            if ((token.scopes || []).includes('file_cabinet')) {
+            const scopes = token.scopes || []
+            const labels = scopes.includes('agent_execution')
+                ? [this.$L('Agent 执行（受限）')]
+                : [this.$L('项目任务')]
+            if (scopes.includes('file_cabinet')) {
                 labels.push(this.$L('文件柜'))
             }
             return labels.join('、')

@@ -11,9 +11,11 @@ class AutomationToken extends AbstractModel
     public const STATUS_EXPIRED = 'expired';
 
     public const SCOPE_FILE_CABINET = 'file_cabinet';
+    public const SCOPE_AGENT_EXECUTION = 'agent_execution';
 
     public const AVAILABLE_SCOPES = [
         self::SCOPE_FILE_CABINET,
+        self::SCOPE_AGENT_EXECUTION,
     ];
 
     protected $casts = [
@@ -75,6 +77,10 @@ class AutomationToken extends AbstractModel
             if ($scope !== '' && !in_array($scope, self::AVAILABLE_SCOPES, true)) {
                 return false;
             }
+        }
+        if (in_array(self::SCOPE_AGENT_EXECUTION, $scopes, true)
+            && count(array_filter($scopes, static fn ($scope) => trim((string) $scope) !== '')) > 1) {
+            return false;
         }
         return true;
     }

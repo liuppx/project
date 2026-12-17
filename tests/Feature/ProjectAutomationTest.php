@@ -126,6 +126,69 @@ class ProjectAutomationTest extends TestCase
         $this->assertSame('pending', $task->delivery_gates['acceptance']['status']);
     }
 
+    public function test_agent_execution_token_can_read_context_and_claim_or_report_runs(): void
+    {
+        $token = AutomationToken::fillInstance([
+            'id' => 5,
+            'userid' => 2,
+            'project_ids' => [1],
+            'scopes' => [AutomationToken::SCOPE_AGENT_EXECUTION],
+        ]);
+
+        foreach ([
+            Request::create('/api/project/task/one', 'GET', ['task_id' => 1]),
+            Request::create('/api/project/execution/one', 'GET', ['task_id' => 1]),
+            Request::create('/api/project/execution/claim', 'POST', ['task_id' => 1]),
+            Request::create('/api/project/execution/report', 'POST', ['task_id' => 1]),
+        ] as $request) {
+            AutomationTokenService::authorizeStandardRequest($token, $request);
+        }
+
+        DB::table('project_tasks')->where('id', 1)->update(['dialog_id' => 22]);
+        AutomationTokenService::authorizeStandardRequest($token,
+            Request::create('/api/dialog/msg/list', 'GET', ['dialog_id' => 22, 'task_id' => 1]));
+        $this->rejected(
+            fn () => AutomationTokenService::authorizeStandardRequest($token,
+                Request::create('/api/dialog/msg/list', 'GET', ['dialog_id' => 23, 'task_id' => 1])),
+            '访问令牌无权调用此接口',
+        );
+
+        $this->assertTrue(true);
+    }
+
+    public function test_agent_execution_scope_cannot_be_combined_with_file_cabinet(): void
+    {
+        $this->assertTrue(AutomationToken::scopesAreValid([AutomationToken::SCOPE_AGENT_EXECUTION]));
+        $this->assertFalse(AutomationToken::scopesAreValid([
+            AutomationToken::SCOPE_AGENT_EXECUTION,
+            AutomationToken::SCOPE_FILE_CABINET,
+        ]));
+    }
+
+    public function test_agent_execution_token_cannot_modify_tasks_or_start_runs(): void
+    {
+        $token = AutomationToken::fillInstance([
+            'id' => 5,
+            'userid' => 2,
+            'project_ids' => [1],
+            'scopes' => [AutomationToken::SCOPE_AGENT_EXECUTION],
+        ]);
+
+        foreach ([
+            Request::create('/api/project/task/update', 'POST', ['task_id' => 1]),
+            Request::create('/api/project/execution/request', 'POST', ['task_id' => 1]),
+            Request::create('/api/project/execution/transition', 'POST', ['task_id' => 1]),
+            Request::create('/api/dialog/msg/sendtext', 'POST', ['dialog_id' => 1]),
+            Request::create('/api/file/lists', 'GET'),
+            Request::create('/api/project/execution/claim', 'GET', ['task_id' => 1]),
+        ] as $request) {
+            $this->rejected(
+                fn () => AutomationTokenService::authorizeStandardRequest($token, $request),
+                '访问令牌无权调用此接口',
+            );
+        }
+    }
+
     public function test_agent_cannot_approve_cancel_reopen_or_lower_risk(): void
     {
         $task = $this->managed('running');
@@ -244,11 +307,15 @@ class ProjectAutomationTest extends TestCase
         $run = TaskAgentExecution::request($task, 1);
         $this->assertSame($run->id, TaskAgentExecution::request($task, 1)->id);
         $token = $this->agent();
-        $claim = TaskAgentExecution::claim($task, $run->id, $token, ['client' => 'codex', 'session_id' => 'session-test']);
+        $claimId = 'claim-request-1';
+        $claim = TaskAgentExecution::claim($task, $run->id, $token, ['client' => 'codex', 'session_id' => 'session-test'], $claimId);
         $this->assertArrayNotHasKey('secret_hash', $claim['run']->toArray());
+        $this->assertArrayNotHasKey('claim_request_hash', $claim['run']->toArray());
         $this->assertNotSame($claim['run_secret'], $claim['run']->secret_hash);
         $this->assertNull($claim['run']->identity['model']);
-        $this->rejected(fn () => TaskAgentExecution::claim($task, $run->id, $token, ['client' => 'codex']), '已领取');
+        $recovered = TaskAgentExecution::claim($task, $run->id, $token, ['client' => 'codex'], $claimId);
+        $this->assertSame($claim['run_secret'], $recovered['run_secret']);
+        $this->rejected(fn () => TaskAgentExecution::claim($task, $run->id, $token, ['client' => 'codex'], 'another-request'), '已领取');
         $result = TaskAgentExecution::report($task, $run->id, $token, $claim['run_secret'], 'succeeded', '实现结束', 'report-event-1');
         $this->assertSame('succeeded', $result->status);
         $this->assertNull($task->fresh()->complete_at);
@@ -260,7 +327,7 @@ class ProjectAutomationTest extends TestCase
         $task = $this->managed();
         $run = TaskAgentExecution::request($task, 1);
         $token = $this->agent();
-        $claim = TaskAgentExecution::claim($task, $run->id, $token, ['client' => 'codex']);
+        $claim = TaskAgentExecution::claim($task, $run->id, $token, ['client' => 'codex'], 'claim-request-2');
         $this->rejected(fn () => TaskAgentExecution::report($task, $run->id, $token, 'bad', 'succeeded', '执行结束', 'bad-secret-1'), '未获授权');
         TaskAutomation::contentChanged($task->fresh());
         $this->rejected(fn () => TaskAgentExecution::report($task, $run->id, $token, $claim['run_secret'], 'succeeded', '执行结束', 'stale-run-1'), '未获授权');
@@ -284,7 +351,7 @@ class ProjectAutomationTest extends TestCase
         $run->expires_at = now()->subMinute();
         $run->save();
         $token = $this->agent();
-        $this->rejected(fn () => TaskAgentExecution::claim($task, $run->id, $token, ['client' => 'codex']), '已失效');
+        $this->rejected(fn () => TaskAgentExecution::claim($task, $run->id, $token, ['client' => 'codex'], 'claim-request-3'), '已失效');
         ProjectAutomationReconciler::sweep();
         for ($attempt = 0; $attempt < 2; $attempt++) {
             $retry = TaskAgentExecution::request($task, 1);

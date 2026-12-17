@@ -102,6 +102,7 @@ trait ProjectDeliveryDatabase
         });
         $migration->up();
         (require database_path('migrations/2026_12_17_000001_create_project_automation.php'))->up();
+        (require database_path('migrations/2026_12_17_000002_add_claim_request_hash_to_project_agent_runs.php'))->up();
         Schema::create('project_logs', function (Blueprint $table) {
             $table->id();
             $table->integer('project_id');
@@ -127,6 +128,19 @@ trait ProjectDeliveryDatabase
             $table->string('name');
             $table->text('setting')->nullable();
             $table->timestamps();
+        });
+        Schema::create('automation_token_audits', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('token_id')->nullable();
+            $table->unsignedBigInteger('userid')->nullable();
+            $table->string('action', 80);
+            $table->string('resource_type', 32)->nullable();
+            $table->unsignedBigInteger('resource_id')->nullable();
+            $table->string('ip', 64)->nullable();
+            $table->string('user_agent', 500)->nullable();
+            $table->string('request_id', 100)->nullable();
+            $table->string('result', 80);
+            $table->timestamp('created_at')->useCurrent();
         });
         Schema::create('project_task_templates', function (Blueprint $table) {
             $table->id();

@@ -12,7 +12,7 @@
 
 ## 认证和响应
 
-- 网页调用使用 Project 登录 Token，机器访问使用[访问令牌协议](../protocols/访问令牌协议-v1.md)中的 AK/SK 签名。服务端继续校验用户、项目成员、scope、任务可见性和操作约束。
+- 网页调用使用 Project 登录 Token，机器访问使用[访问令牌协议](../protocols/访问令牌协议-v1.md)中的 AK/SK 签名。服务端继续校验用户、项目成员、scope、任务可见性和操作约束。`agent_execution` 是受限令牌范围，只允许任务上下文和执行记录读取、运行领取和状态回报。
 - Agent 领取和回报遵循[执行协议](../protocols/项目自动化执行协议-v1.md)，运行密钥还需要与当前任务、令牌、修订号和期限匹配。
 - Tester、Deployer 与 GitHub Webhook 由[集成控制器](../../app/Http/Controllers/Api/ProjectIntegrationController.php)校验来源签名，业务规则见[证据协议](../protocols/项目交付证据协议-v1.md)。
 
