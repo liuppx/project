@@ -1,15 +1,24 @@
 <template>
-    <section class="agent-workbench">
-        <header><h2>{{$L('Agent 协作与人工审核')}}</h2><Button size="small" :loading="loading" @click="load">{{$L('刷新')}}</Button></header>
+    <section v-if="visible" class="agent-workbench">
+        <header>
+            <div class="workbench-heading">
+                <h2>{{$L('Agent 工作台')}}</h2>
+                <p>{{$L('查看自动化任务、待审核事项和待处理异常。')}}</p>
+            </div>
+            <Button size="small" :loading="loading" @click="load">{{$L('刷新')}}</Button>
+        </header>
         <Alert v-if="error" type="error">{{error}}</Alert>
-        <RadioGroup v-model="filter" type="button">
+        <RadioGroup v-if="total" v-model="filter" type="button" size="small" @on-change="markFilterSelected">
             <Radio label="review">{{$L('需要我审核')}}</Radio>
             <Radio label="running">{{$L('Agent 执行中')}}</Radio>
             <Radio label="waiting">{{$L('等待与异常')}}</Radio>
             <Radio label="all">{{$L('全部')}}</Radio>
         </RadioGroup>
-        <p v-if="!filtered.length && !loading">{{$L('本页暂无符合条件的任务')}}</p>
-        <ul>
+        <div v-if="total && !filtered.length && !loading" class="workbench-empty">
+            <span>{{$L('当前分类暂无事项')}}</span>
+            <Button v-if="filter !== 'all'" type="text" size="small" @click="showAll">{{$L('查看全部')}}</Button>
+        </div>
+        <ul v-if="filtered.length">
             <li v-for="item in filtered" :key="item.task.id">
                 <button class="task-link" @click="$store.dispatch('openTask', {id: item.task.id})">#{{item.task.id}} {{item.task.name}}</button>
                 <span>v{{item.automation.revision}} · {{runStatus(item)}}</span>
@@ -32,10 +41,11 @@
 import ProjectAutomation from './ProjectAutomation.vue';
 export default {
     components: {ProjectAutomation},
-    data() { return {items: [], versions: [], total: 0, page: 1, filter: 'review', loading: false, error: '', configVisible: false, selectedProject: 0}; },
+    data() { return {items: [], versions: [], total: 0, page: 1, filter: 'review', filterTouched: false, loading: false, error: '', configVisible: false, selectedProject: 0}; },
     mounted() { this.load(); },
     activated() { this.load(); },
     computed: {
+        visible() { return this.total > 0 || this.versions.length > 0 || Boolean(this.error); },
         filtered() {
             return this.items.filter(item => this.filter === 'all'
                 || (this.filter === 'review' && item.reviews.length)
@@ -44,6 +54,16 @@ export default {
         },
     },
     methods: {
+        defaultFilter(items) {
+            const includes = (filter) => items.some(item => filter === 'review'
+                ? item.reviews.length > 0
+                : filter === 'running'
+                    ? item.run && ['queued', 'running'].includes(item.run.status) && !item.expired && !item.automation.paused
+                    : item.expired || item.automation.paused || item.automation.waiting_reason || (item.run && ['waiting', 'failed', 'expired'].includes(item.run.status)));
+            return ['review', 'waiting', 'running'].find(includes) || 'all';
+        },
+        markFilterSelected() { this.filterTouched = true; },
+        showAll() { this.filter = 'all'; this.filterTouched = true; },
         runStatus(item) {
             if (item.automation.paused) return this.$L('已暂停');
             if (item.expired) return this.$L('已过期');
@@ -59,6 +79,7 @@ export default {
                 this.items = data.items;
                 this.versions = data.versions;
                 this.total = data.total;
+                if (!this.filterTouched) this.filter = this.defaultFilter(this.items);
             } catch ({msg}) { this.error = msg || this.$L('加载失败'); }
             finally { this.loading = false; }
         },
@@ -66,12 +87,16 @@ export default {
 };
 </script>
 <style scoped>
-.agent-workbench { border: 1px solid rgba(128,128,128,.2); border-radius: 8px; padding: 18px; margin: 20px 0; }
-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
-h2 { font-size: 18px; }
-ul { list-style: none; max-height: 320px; overflow: auto; margin: 12px 0; }
+.agent-workbench { box-sizing: border-box; width: 100%; margin: 24px auto 0; padding: 16px 12px 0; border-top: 1px solid rgba(128,128,128,.2); }
+header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 10px; }
+.workbench-heading { min-width: 0; }
+h2 { font-size: 16px; line-height: 22px; }
+.workbench-heading p { margin: 3px 0 0; color: #888888; font-size: 12px; line-height: 18px; }
+.workbench-empty { display: flex; align-items: center; gap: 4px; margin-top: 8px; color: #888888; font-size: 13px; }
+ul { list-style: none; max-height: 260px; overflow: auto; margin: 8px 0; padding: 0; }
 li { padding: 12px 0; border-top: 1px solid rgba(128,128,128,.15); }
 li span, li strong { margin-left: 12px; }
 li p { margin: 6px 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+h3 { margin-top: 14px; font-size: 14px; }
 .task-link { background: transparent; color: #2d8cf0; cursor: pointer; border: 0; text-align: left; }
 </style>

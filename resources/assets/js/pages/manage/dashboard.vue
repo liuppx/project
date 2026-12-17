@@ -16,7 +16,6 @@
                 <span>{{$L('服务器时间')}}:</span>
                 <span>{{$A.daytz().format('YYYY-MM-DD HH:mm:ss')}}</span>
             </div>
-            <AgentWorkbench/>
             <div class="dashboard-desc">
                 <span>{{$L('以下是你当前的任务统计数据')}}</span>
                 <transition name="dashboard-load">
@@ -46,6 +45,7 @@
                     </div>
                 </li>
             </ul>
+            <AgentWorkbench/>
             <Scrollbar class="dashboard-list">
                 <template
                     v-for="column in columns"
