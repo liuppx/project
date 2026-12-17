@@ -521,6 +521,51 @@ class ProjectAutomationTest extends TestCase
         $this->assertSame(1, $snapshot['产品']['sort']);
     }
 
+    public function test_workbench_limits_current_proposals_only_and_preserves_review_order(): void
+    {
+        $this->managed();
+        $project = Project::findOrFail(1);
+        $base = (int) $project->automation_config_id;
+        $proposal = $this->configuration(['goal' => '待确认的交付目标']);
+        for ($i = 0; $i < 50; $i++) {
+            ProjectAutomation::propose($project, $proposal, [], 1, $base);
+        }
+        $added = ProjectAutomation::propose($project, $this->configuration(['columns' => ['研发', '运维']]), [], 1, $base);
+        $this->assertSame('applied', $added->status);
+        $this->assertTrue(ProjectAutomation::pendingReviews(1)->isEmpty());
+
+        $ids = [];
+        for ($i = 0; $i < 51; $i++) {
+            $ids[] = ProjectAutomation::propose($project, $proposal, [], 1, $added->id)->id;
+        }
+        $this->assertSame(array_slice($ids, 0, 50), ProjectAutomation::pendingReviews(1)->modelKeys());
+        $this->assertSame(array_reverse($ids), ProjectAutomation::versionHistory(1, 1)->modelKeys());
+        $this->assertSame(array_slice(array_reverse($ids), 0, 30), ProjectAutomation::versionHistory(1, 2)->modelKeys());
+        ProjectAutomation::decide($project, $ids[0], 1, false, '目标需要补充');
+        $this->assertSame(array_slice($ids, 1), ProjectAutomation::pendingReviews(1, 1)->modelKeys());
+        $this->assertSame(array_reverse(array_slice($ids, 1)), ProjectAutomation::versionHistory(1, 1)->modelKeys());
+        $this->assertSame(100, ProjectAutomationVersion::where('status', 'pending')->count());
+    }
+
+    public function test_workbench_respects_legacy_baselines_roles_and_project_scope(): void
+    {
+        $project = Project::findOrFail(1);
+        $proposal = ProjectAutomation::propose($project, $this->configuration(), [], 1, 0);
+        $this->assertSame([$proposal->id], ProjectAutomation::pendingReviews(1)->modelKeys());
+        $this->assertTrue(ProjectAutomation::pendingReviews(2)->isEmpty());
+        DB::table('project_users')->where('userid', 2)->update(['owner' => 2]);
+        $this->assertSame([$proposal->id], ProjectAutomation::pendingReviews(2, 1)->modelKeys());
+        $this->assertTrue(ProjectAutomation::pendingReviews(1, 2)->isEmpty());
+        RequestContext::save('access_token_project_ids', [2]);
+        $this->assertTrue(ProjectAutomation::pendingReviews(1)->isEmpty());
+        RequestContext::save('access_token_project_ids', [1]);
+        $this->assertSame([$proposal->id], ProjectAutomation::pendingReviews(1)->modelKeys());
+        DB::table('projects')->where('id', 1)->update(['archived_at' => now()]);
+        $this->assertTrue(ProjectAutomation::pendingReviews(1)->isEmpty());
+        DB::table('projects')->where('id', 1)->update(['archived_at' => null, 'deleted_at' => now()]);
+        $this->assertTrue(ProjectAutomation::pendingReviews(1)->isEmpty());
+    }
+
     public function test_legacy_configuration_writes_cannot_bypass_managed_versions(): void
     {
         $this->managed();

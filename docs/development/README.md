@@ -31,10 +31,12 @@ DB_DATABASE=<isolated_test_database> APP_ENV=testing ./cmd php vendor/bin/phpuni
 
 Laravel 的单元和功能回归保存在产品仓库 `tests/`。社区端到端用例集中在同级 [Tester 仓库](https://github.com/yeying-community/tester)，Project 用例目录为 `products/project/tests/`，案例目录为 `docs/test-cases/project.md`。Tester 位置可由使用它的 skill 配置，默认与 Project 位于同一父目录。
 
-在 Tester 仓库确认测试环境已运行、地址与账号策略正确后，再执行对应用例。本次记录采用如下命令。
+在 Tester 仓库确认隔离实例已运行且允许注册临时账号。为 `TESTER_ENV_FILE` 指定只包含该实例 `PROJECT_BASE_URL` 的本地文件，确认进程环境没有设置其他地址。独立配置只运行 Project，浏览器用例还需要匹配后端的前端制品。
 
 ```sh
-TEST_ENV=local npx playwright test products/project/tests/project-automation.spec.ts --project=project --workers=1
+TEST_ENV=local TESTER_ENV_FILE="${TESTER_ENV_FILE:?}" npx playwright test \
+  --config=products/project/playwright.config.ts project-automation.spec.ts \
+  project-delivery-workflow.spec.ts --workers=1 --retries=0
 ```
 
 ## 验证边界

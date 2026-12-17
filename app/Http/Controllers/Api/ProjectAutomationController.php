@@ -35,9 +35,9 @@ class ProjectAutomationController extends AbstractController
     /** @api {get} api/project/automation/one 获取项目配置版本与迁移依据 */
     public function one()
     {
-        User::auth();
+        $user = User::auth();
         $project = Project::findForDepartmentView((int) Request::input('project_id'), true);
-        $versions = ProjectAutomationVersion::whereProjectId($project->id)->orderByDesc('id')->limit(30)->get();
+        $versions = ProjectAutomation::versionHistory($project->id, $user->userid);
         $states = ProjectFlowItem::whereProjectId($project->id)->get(['id', 'name', 'status', 'workflow_key', 'gate_role']);
         $counts = ProjectTask::withTrashed()->whereProjectId($project->id)->selectRaw('column_id, count(*) as task_count')
             ->groupBy('column_id')->pluck('task_count', 'column_id');

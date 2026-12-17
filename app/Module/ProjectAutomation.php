@@ -9,11 +9,16 @@ use App\Models\ProjectAutomationVersion;
 use App\Models\ProjectColumn;
 use App\Models\ProjectFlowItem;
 use App\Models\ProjectTask;
+use App\Models\ProjectUser;
 use App\Models\WebSocketDialog;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\DB;
 
 class ProjectAutomation
 {
+    private const RECENT_VERSION_LIMIT = 30;
+    private const REVIEW_LIMIT = 50;
+
     public static function assertLegacyEditable(Project $project): void
     {
         if ($project->automation_config_id) {
@@ -120,6 +125,40 @@ class ProjectAutomation
             }
             return $version->fresh();
         });
+    }
+
+    /** Only proposals that can still be reviewed should count towards the workbench limit. */
+    public static function pendingReviews(int $userid, int $projectId = 0): Collection
+    {
+        $projects = Project::authData($userid)->select('projects.id')
+            ->whereIn('project_users.owner', [ProjectUser::OWNER_PRIMARY, ProjectUser::OWNER_DEPUTY])
+            ->whereNull('projects.archived_at')
+            ->whereColumn('projects.id', 'project_automation_versions.project_id')
+            ->where(function ($query) {
+                $query->whereColumn('projects.automation_config_id', 'project_automation_versions.base_version')
+                    // Legacy projects have a NULL pointer until their first proposal is approved.
+                    ->orWhere(function ($legacy) {
+                        $legacy->whereNull('projects.automation_config_id')
+                            ->where('project_automation_versions.base_version', 0);
+                    });
+            });
+
+        return ProjectAutomationVersion::where('status', 'pending')
+            ->when($projectId, fn ($query) => $query->where('project_id', $projectId))
+            ->whereExists($projects)
+            ->orderBy('id')->limit(self::REVIEW_LIMIT)->get();
+    }
+
+    public static function versionHistory(int $projectId, int $userid): Collection
+    {
+        $recent = ProjectAutomationVersion::whereProjectId($projectId)
+            ->orderByDesc('id')->limit(self::RECENT_VERSION_LIMIT)->get();
+        if ($recent->count() < self::RECENT_VERSION_LIMIT) {
+            return $recent;
+        }
+
+        // The workbench opens a project, so its oldest actionable proposals must be in the detail list.
+        return $recent->merge(self::pendingReviews($userid, $projectId))->sortByDesc('id')->values();
     }
 
     public static function decide(Project $project, int $versionId, int $userid, bool $approved, string $reason, array $mapping = [], array $columnMapping = []): ProjectAutomationVersion

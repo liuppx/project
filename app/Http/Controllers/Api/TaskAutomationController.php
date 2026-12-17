@@ -12,6 +12,7 @@ use App\Models\ProjectTask;
 use App\Models\ProjectTaskAutomation;
 use App\Models\User;
 use App\Module\Base;
+use App\Module\ProjectAutomation;
 use App\Module\TaskAgentExecution;
 use App\Module\TaskAutomation;
 use App\Module\TaskDeliveryEvidence;
@@ -155,11 +156,7 @@ class TaskAutomationController extends AbstractController
             return ['task' => $task, 'automation' => $record, 'run' => $run, 'reviews' => $reviews,
                 'expired' => $run && $run->expires_at->isPast() && in_array($run->status, ['queued', 'running', 'waiting'], true)];
         });
-        $projectIds = \App\Models\ProjectUser::whereUserid($user->userid)->whereIn('owner', [1, 2])->select('project_id');
-        $versions = \App\Models\ProjectAutomationVersion::whereIn('project_id', $projectIds)->where('status', 'pending')
-            ->whereIn('project_id', Project::query()->whereNull('archived_at')->select('id'))
-            ->when($projectId, fn ($builder) => $builder->where('project_id', $projectId))->orderBy('id')->limit(50)->get()
-            ->filter(fn ($version) => (int) Project::find($version->project_id)?->automation_config_id === (int) $version->base_version)->values();
+        $versions = ProjectAutomation::pendingReviews($user->userid, $projectId);
         return Base::retSuccess('success', ['versions' => $versions, 'items' => $items, 'total' => $records->total(), 'page' => $records->currentPage(), 'last_page' => $records->lastPage()]);
     }
 
