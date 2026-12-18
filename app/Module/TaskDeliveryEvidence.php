@@ -100,6 +100,7 @@ class TaskDeliveryEvidence
                 'source' => $source, 'kind' => $kind, 'head_sha' => $record->head_sha,
                 'status' => $payload['status'], 'url' => $url, 'details' => $details,
             ])->save();
+            TaskDeliveryGate::syncIndex($task);
             $event = TaskAutomation::event($task, 'evidence.received', $payload, $key, $source);
             if ($reconcile) {
                 self::reconcile($task);

@@ -41,11 +41,11 @@
 import ProjectAutomation from './ProjectAutomation.vue';
 export default {
     components: {ProjectAutomation},
-    data() { return {items: [], versions: [], total: 0, page: 1, filter: 'review', filterTouched: false, loading: false, error: '', configVisible: false, selectedProject: 0}; },
+    data() { return {items: [], versions: [], total: 0, page: 1, filter: 'auto', filterTouched: false, loading: false, error: '', configVisible: false, selectedProject: 0}; },
     mounted() { this.load(); },
     activated() { this.load(); },
     computed: {
-        visible() { return this.total > 0 || this.versions.length > 0 || Boolean(this.error); },
+        visible() { return this.total > 0 || this.versions.length > 0 || Boolean(this.error) || this.filterTouched; },
         filtered() {
             return this.items.filter(item => this.filter === 'all'
                 || (this.filter === 'review' && item.reviews.length)
@@ -54,16 +54,17 @@ export default {
         },
     },
     methods: {
-        defaultFilter(items) {
-            const includes = (filter) => items.some(item => filter === 'review'
-                ? item.reviews.length > 0
-                : filter === 'running'
-                    ? item.run && ['queued', 'running'].includes(item.run.status) && !item.expired && !item.automation.paused
-                    : item.expired || item.automation.paused || item.automation.waiting_reason || (item.run && ['waiting', 'failed', 'expired'].includes(item.run.status)));
-            return ['review', 'waiting', 'running'].find(includes) || 'all';
+        markFilterSelected() {
+            this.filterTouched = true;
+            this.page = 1;
+            if (!this.loading) this.load();
         },
-        markFilterSelected() { this.filterTouched = true; },
-        showAll() { this.filter = 'all'; this.filterTouched = true; },
+        showAll() {
+            this.filter = 'all';
+            this.filterTouched = true;
+            this.page = 1;
+            this.load();
+        },
         runStatus(item) {
             if (item.automation.paused) return this.$L('已暂停');
             if (item.expired) return this.$L('已过期');
@@ -75,11 +76,12 @@ export default {
             this.loading = true;
             this.error = '';
             try {
-                const {data} = await this.$store.dispatch('call', {url: 'project/execution/workbench', data: {page: this.page}});
+                const {data} = await this.$store.dispatch('call', {url: 'project/execution/workbench', data: {page: this.page, filter: this.filter}});
                 this.items = data.items;
                 this.versions = data.versions;
                 this.total = data.total;
-                if (!this.filterTouched) this.filter = this.defaultFilter(this.items);
+                this.page = data.page;
+                if (!this.filterTouched) this.filter = data.filter;
             } catch ({msg}) { this.error = msg || this.$L('加载失败'); }
             finally { this.loading = false; }
         },

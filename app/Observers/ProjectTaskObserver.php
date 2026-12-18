@@ -7,6 +7,7 @@ use App\Models\ProjectTask;
 use App\Models\ProjectTaskUser;
 use App\Models\ProjectTaskVisibilityUser;
 use App\Models\ProjectUser;
+use App\Module\TaskDeliveryGate;
 use App\Tasks\ManticoreSyncTask;
 
 class ProjectTaskObserver extends AbstractObserver
@@ -19,6 +20,7 @@ class ProjectTaskObserver extends AbstractObserver
      */
     public function created(ProjectTask $projectTask)
     {
+        TaskDeliveryGate::syncIndex($projectTask);
         self::taskDeliver(new ManticoreSyncTask('task_sync', $projectTask->toArray()));
     }
 
@@ -30,6 +32,9 @@ class ProjectTaskObserver extends AbstractObserver
      */
     public function updated(ProjectTask $projectTask)
     {
+        if ($projectTask->isDirty(['delivery_gates', 'project_id', 'flow_item_id', 'complete_at', 'archived_at'])) {
+            TaskDeliveryGate::syncIndex($projectTask);
+        }
         if ($projectTask->isDirty('visibility')) {
             self::visibilityUpdate($projectTask);
         }
@@ -72,6 +77,7 @@ class ProjectTaskObserver extends AbstractObserver
      */
     public function deleted(ProjectTask $projectTask)
     {
+        TaskDeliveryGate::removeIndex((int) $projectTask->id);
         Deleted::record('projectTask', $projectTask->id, self::userids($projectTask));
         self::taskDeliver(new ManticoreSyncTask('task_delete', ['task_id' => $projectTask->id]));
     }
@@ -84,6 +90,7 @@ class ProjectTaskObserver extends AbstractObserver
      */
     public function restored(ProjectTask $projectTask)
     {
+        TaskDeliveryGate::syncIndex($projectTask);
         Deleted::forget('projectTask', $projectTask->id, self::userids($projectTask));
         self::taskDeliver(new ManticoreSyncTask('task_sync', $projectTask->toArray()));
     }
@@ -96,6 +103,7 @@ class ProjectTaskObserver extends AbstractObserver
      */
     public function forceDeleted(ProjectTask $projectTask)
     {
+        TaskDeliveryGate::removeIndex((int) $projectTask->id);
         self::taskDeliver(new ManticoreSyncTask('task_delete', ['task_id' => $projectTask->id]));
     }
 

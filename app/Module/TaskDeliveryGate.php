@@ -4,13 +4,63 @@ namespace App\Module;
 
 use App\Exceptions\ApiException;
 use App\Models\AbstractModel;
+use App\Models\ProjectTaskDeliveryGate;
 use App\Models\ProjectFlowItem;
 use App\Models\ProjectTask;
 use App\Models\ProjectUser;
+use Illuminate\Support\Facades\DB;
 
 class TaskDeliveryGate
 {
     public const KINDS = ['solution' => '方案评审', 'deployment' => '部署确认', 'acceptance' => '最终验收'];
+
+    /** Keep the relational workbench index aligned with the task JSON contract. */
+    public static function syncIndex(ProjectTask $task): void
+    {
+        $gates = $task->delivery_gates ?: [];
+        $automation = \App\Models\ProjectTaskAutomation::whereTaskId($task->id)->first();
+        $workflowKey = ProjectFlowItem::find($task->flow_item_id)?->workflow_key;
+        $missingEvidence = $automation ? TaskAutomation::missingEvidence($automation) : [];
+        $rows = [];
+        foreach (self::KINDS as $kind => $_label) {
+            $gate = $gates[$kind] ?? null;
+            if (!is_array($gate)) {
+                continue;
+            }
+            $reviewer = (int) ($gate['reviewer_id'] ?? 0);
+            $decidedBy = (int) ($gate['decided_by'] ?? 0);
+            $actionable = ($gate['status'] ?? '') === 'pending' && $reviewer > 0 && match ($kind) {
+                'solution' => true,
+                'deployment' => (bool) ($automation?->head_sha),
+                'acceptance' => $workflowKey === 'acceptance' && !$missingEvidence,
+                default => false,
+            };
+            $rows[] = [
+                'task_id' => (int) $task->id,
+                'project_id' => (int) $task->project_id,
+                'kind' => $kind,
+                'reviewer_id' => $reviewer > 0 ? $reviewer : null,
+                'revision' => max(1, (int) ($gate['revision'] ?? 1)),
+                'status' => (string) ($gate['status'] ?? 'pending'),
+                'actionable' => $actionable,
+                'evidence' => (string) ($gate['evidence'] ?? ''),
+                'decided_by' => $decidedBy > 0 ? $decidedBy : null,
+                'decided_at' => $gate['decided_at'] ?? null,
+                'managed' => !empty($gate['managed']),
+                'created_at' => $task->created_at ?: now(),
+                'updated_at' => now(),
+            ];
+        }
+        ProjectTaskDeliveryGate::whereTaskId($task->id)->delete();
+        if ($rows) {
+            DB::table('project_task_delivery_gates')->insert($rows);
+        }
+    }
+
+    public static function removeIndex(int $taskId): void
+    {
+        ProjectTaskDeliveryGate::whereTaskId($taskId)->delete();
+    }
 
     public static function configure(ProjectTask $task, int $userid, string $kind, int $reviewer, int $revision): array
     {
@@ -48,6 +98,7 @@ class TaskDeliveryGate
             }
             $locked->delivery_gates = $gates;
             $locked->save();
+            self::syncIndex($locked);
             $locked->addLog('配置任务确认关卡', ['gate_kind' => $kind, 'gate' => $gates[$kind]], $userid);
             return $gates;
         });
@@ -88,6 +139,7 @@ class TaskDeliveryGate
             ]);
             $locked->delivery_gates = $gates;
             $locked->save();
+            self::syncIndex($locked);
             $locked->addLog('记录任务关卡结论', ['gate_kind' => $kind, 'gate' => $gates[$kind]], $userid);
             if (\App\Models\ProjectTaskAutomation::whereTaskId($locked->id)->exists()) {
                 TaskAutomation::event($locked, 'gate.decided', ['kind' => $kind, 'gate' => $gates[$kind]]);
@@ -130,5 +182,6 @@ class TaskDeliveryGate
             }
         }
         $task->delivery_gates = $gates ?: null;
+        self::syncIndex($task);
     }
 }

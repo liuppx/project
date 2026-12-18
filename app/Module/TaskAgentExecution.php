@@ -46,6 +46,9 @@ class TaskAgentExecution
                 'expires_at' => now()->addSeconds(max(60, min(3600, (int) config('dootask.project_automation.run_ttl', 1800)))),
             ]);
             $run->save();
+            $record->waiting_reason = null;
+            $record->next_review_at = null;
+            $record->save();
             TaskAutomation::event($task, 'run.queued', ['run_id' => $run->id, 'expires_at' => $run->expires_at->toIso8601String()]);
             return $run;
         });
@@ -140,6 +143,10 @@ class TaskAgentExecution
             if (in_array($status, ['failed', 'waiting'], true)) {
                 $record->waiting_reason = $summary;
                 $record->next_review_at = now()->addHour();
+                $record->save();
+            } elseif ($status === 'running' || $status === 'succeeded') {
+                $record->waiting_reason = null;
+                $record->next_review_at = null;
                 $record->save();
             }
             TaskAutomation::event($task, 'run.reported', $payload, $key);

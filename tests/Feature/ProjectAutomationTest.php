@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Exceptions\ApiException;
 use App\Http\Controllers\Api\ProjectController;
+use App\Http\Controllers\Api\TaskAutomationController;
 use App\Models\AutomationToken;
 use App\Models\Project;
 use App\Models\ProjectAgentRun;
@@ -13,6 +14,7 @@ use App\Models\ProjectDeliveryEvidence;
 use App\Models\ProjectFlowItem;
 use App\Models\ProjectLifecycleEvent;
 use App\Models\ProjectTask;
+use App\Models\ProjectTaskDeliveryGate;
 use App\Models\ProjectTaskAutomation;
 use App\Models\User;
 use App\Module\ProjectAutomation;
@@ -320,6 +322,47 @@ class ProjectAutomationTest extends TestCase
         $this->assertSame('succeeded', $result->status);
         $this->assertNull($task->fresh()->complete_at);
         $this->assertSame('running', ProjectFlowItem::find($task->fresh()->flow_item_id)->workflow_key);
+    }
+
+    public function test_resuming_or_retrying_agent_execution_clears_stale_waiting_details(): void
+    {
+        $task = $this->managed();
+        $token = $this->agent();
+        $run = TaskAgentExecution::request($task, 1);
+        $claim = TaskAgentExecution::claim($task, $run->id, $token, ['client' => 'codex'], 'claim-waiting-1');
+
+        TaskAgentExecution::report($task, $run->id, $token, $claim['run_secret'], 'waiting', '等待处理外部依赖', 'report-waiting-1');
+        $record = TaskAutomation::current($task);
+        $this->assertSame('等待处理外部依赖', $record->waiting_reason);
+        $this->assertNotNull($record->next_review_at);
+
+        TaskAgentExecution::report($task, $run->id, $token, $claim['run_secret'], 'running', '已恢复执行', 'report-running-1');
+        $this->assertNull($record->fresh()->waiting_reason);
+        $this->assertNull($record->fresh()->next_review_at);
+
+        TaskAgentExecution::report($task, $run->id, $token, $claim['run_secret'], 'failed', '执行遇到临时问题', 'report-failed-1');
+        $this->assertSame('执行遇到临时问题', $record->fresh()->waiting_reason);
+        $this->assertNotNull($record->fresh()->next_review_at);
+
+        $retry = TaskAgentExecution::request($task, 1);
+        $this->assertNotSame($run->id, $retry->id);
+        $this->assertNull($record->fresh()->waiting_reason);
+        $this->assertNull($record->fresh()->next_review_at);
+    }
+
+    public function test_task_revision_change_replaces_wait_reason_and_clears_review_time(): void
+    {
+        $task = $this->managed();
+        $record = TaskAutomation::current($task);
+        $record->waiting_reason = '等待外部依赖';
+        $record->next_review_at = now()->addHour();
+        $record->save();
+
+        TaskAutomation::contentChanged($task);
+
+        $record = $record->fresh();
+        $this->assertSame('任务内容已变更', $record->waiting_reason);
+        $this->assertNull($record->next_review_at);
     }
 
     public function test_report_requires_secret_and_current_revision(): void
@@ -631,6 +674,57 @@ class ProjectAutomationTest extends TestCase
         $this->assertTrue(ProjectAutomation::pendingReviews(1)->isEmpty());
         DB::table('projects')->where('id', 1)->update(['archived_at' => null, 'deleted_at' => now()]);
         $this->assertTrue(ProjectAutomation::pendingReviews(1)->isEmpty());
+    }
+
+    public function test_workbench_filters_before_pagination(): void
+    {
+        $this->managed();
+        for ($i = 0; $i < 50; $i++) {
+            $taskId = 10 + $i;
+            DB::table('project_tasks')->insert(['id' => $taskId, 'project_id' => 1, 'flow_item_id' => 10]);
+            DB::table('project_task_users')->insert(['task_id' => $taskId, 'userid' => 2]);
+            $task = ProjectTask::findOrFail($taskId);
+            $record = TaskAutomation::initialize($task);
+            $record->waiting_reason = '等待外部依赖';
+            $record->updated_at = now()->addSeconds($i + 1);
+            $record->save();
+        }
+        $runningId = 70;
+        DB::table('project_tasks')->insert(['id' => $runningId, 'project_id' => 1, 'flow_item_id' => 10]);
+        DB::table('project_task_users')->insert(['task_id' => $runningId, 'userid' => 2]);
+        $runningTask = ProjectTask::findOrFail($runningId);
+        $runningRecord = TaskAutomation::initialize($runningTask);
+        $run = ProjectAgentRun::createInstance([
+            'project_id' => 1, 'task_id' => $runningId, 'task_revision' => $runningRecord->revision,
+            'requested_by' => 1, 'status' => 'running', 'capabilities' => [], 'expires_at' => now()->addHour(),
+        ]);
+        $run->save();
+
+        RequestContext::save('auth', User::fillInstance(['userid' => 2]));
+        request()->replace(['page' => 1, 'filter' => 'running']);
+        $payload = (new TaskAutomationController)->workbench();
+
+        $this->assertSame(1, $payload['ret']);
+        $this->assertSame(1, $payload['data']['total']);
+        $this->assertSame(1, $payload['data']['last_page']);
+        $this->assertSame([$runningId], collect($payload['data']['items'])->pluck('task.id')->all());
+        $this->assertSame('running', $payload['data']['filter']);
+    }
+
+    public function test_workbench_review_filter_uses_actionable_gate_index(): void
+    {
+        $task = $this->managed();
+        TaskDeliveryGate::configure($task, 1, 'solution', 2, 0);
+
+        $indexed = ProjectTaskDeliveryGate::whereTaskId($task->id)->where('kind', 'solution')->firstOrFail();
+        $this->assertTrue($indexed->actionable);
+
+        RequestContext::save('auth', User::fillInstance(['userid' => 2]));
+        request()->replace(['page' => 1, 'filter' => 'review']);
+        $payload = (new TaskAutomationController)->workbench();
+
+        $this->assertSame(1, $payload['data']['total']);
+        $this->assertSame([$task->id], collect($payload['data']['items'])->pluck('task.id')->all());
     }
 
     public function test_legacy_configuration_writes_cannot_bypass_managed_versions(): void

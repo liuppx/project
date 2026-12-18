@@ -17,6 +17,7 @@ use App\Module\TaskAgentExecution;
 use App\Module\TaskAutomation;
 use App\Module\TaskDeliveryEvidence;
 use Illuminate\Support\Facades\Request;
+use Illuminate\Support\Facades\DB;
 
 class TaskAutomationController extends AbstractController
 {
@@ -138,27 +139,87 @@ class TaskAutomationController extends AbstractController
             Project::userProject($projectId);
             $query->where('project_tasks.project_id', $projectId);
         }
-        $records = ProjectTaskAutomation::whereIn('task_id', $query->select('project_tasks.id'))
-            ->orderByDesc('updated_at')->paginate(50);
-        $ids = $records->pluck('task_id');
+        $filter = (string) Request::input('filter', 'all');
+        if (!in_array($filter, ['auto', 'review', 'running', 'waiting', 'all'], true)) {
+            throw new ApiException('参数错误');
+        }
+        $baseQuery = ProjectTaskAutomation::whereIn('task_id', $query->select('project_tasks.id'));
+        $latestRun = DB::table('project_agent_runs as latest_run')
+            ->selectRaw('MAX(latest_run.id)')
+            ->whereColumn('latest_run.task_id', 'project_task_automations.task_id');
+        $applyFilter = function ($builder, string $candidate) use ($user, $latestRun): void {
+            if ($candidate === 'review') {
+                $builder->whereExists(function ($gate) use ($user) {
+                    $gate->select(DB::raw(1))->from('project_task_delivery_gates as indexed_gate')
+                        ->whereColumn('indexed_gate.task_id', 'project_task_automations.task_id')
+                        ->where('indexed_gate.reviewer_id', $user->userid)
+                        ->where('indexed_gate.actionable', true);
+                });
+                return;
+            }
+            if ($candidate === 'running') {
+                $builder->where('project_task_automations.paused', false)
+                    ->whereExists(function ($run) use ($latestRun) {
+                        $run->select(DB::raw(1))->from('project_agent_runs as current_run')
+                            ->whereColumn('current_run.task_id', 'project_task_automations.task_id')
+                            ->whereIn('current_run.status', ['queued', 'running'])
+                            ->where('current_run.expires_at', '>', now())
+                            ->whereIn('current_run.id', $latestRun);
+                    });
+                return;
+            }
+            if ($candidate === 'waiting') {
+                $builder->where(function ($waiting) use ($latestRun) {
+                    $waiting->whereNotNull('project_task_automations.waiting_reason')
+                        ->orWhere('project_task_automations.paused', true)
+                        ->orWhereExists(function ($run) use ($latestRun) {
+                            $run->select(DB::raw(1))->from('project_agent_runs as current_run')
+                                ->whereColumn('current_run.task_id', 'project_task_automations.task_id')
+                                ->whereIn('current_run.id', $latestRun)
+                                ->where(function ($state) {
+                                    $state->whereIn('current_run.status', ['waiting', 'failed', 'expired'])
+                                        ->orWhere(function ($expired) {
+                                            $expired->whereIn('current_run.status', ['queued', 'running', 'waiting'])
+                                                ->where('current_run.expires_at', '<=', now());
+                                        });
+                                });
+                        });
+                });
+            }
+        };
+        $activeFilter = $filter;
+        if ($activeFilter === 'auto') {
+            $activeFilter = collect(['review', 'waiting', 'running'])->first(function (string $candidate) use ($baseQuery, $applyFilter) {
+                $candidateQuery = clone $baseQuery;
+                $applyFilter($candidateQuery, $candidate);
+                return $candidateQuery->exists();
+            }) ?: 'all';
+        }
+        $applyFilter($baseQuery, $activeFilter);
+        $page = max(1, (int) Request::input('page', 1));
+        $records = $baseQuery->orderByDesc('updated_at')->paginate(50, ['*'], 'page', $page);
+        $ids = $records->getCollection()->pluck('task_id');
         $tasks = ProjectTask::whereIn('id', $ids)->get(['id', 'project_id', 'name', 'delivery_gates', 'flow_item_name', 'flow_item_id'])->keyBy('id');
         $runs = ProjectAgentRun::whereIn('task_id', $ids)->orderByDesc('id')->get()->unique('task_id')->keyBy('task_id');
-        $items = $records->getCollection()->map(function ($record) use ($tasks, $runs, $user) {
+        $states = \App\Models\ProjectFlowItem::whereIn('id', $tasks->pluck('flow_item_id')->filter())->get()->keyBy('id');
+        $needReviews = !in_array($activeFilter, ['running', 'waiting'], true);
+        $items = $records->getCollection()->map(function ($record) use ($tasks, $runs, $states, $user, $needReviews) {
             $task = $tasks[$record->task_id];
             $run = $runs[$record->task_id] ?? null;
-            $state = \App\Models\ProjectFlowItem::find($task->flow_item_id)?->workflow_key;
-            $reviews = collect($task->delivery_gates ?: [])->filter(function ($gate, $kind) use ($record, $user, $state) {
+            $state = $states[$task->flow_item_id]?->workflow_key;
+            $reviews = $needReviews ? collect($task->delivery_gates ?: [])->filter(function ($gate, $kind) use ($record, $user, $state) {
                 if ($gate['status'] !== 'pending' || (int) $gate['reviewer_id'] !== (int) $user->userid) {
                     return false;
                 }
                 return $kind === 'solution' || ($kind === 'deployment' && $record->head_sha)
                     || ($kind === 'acceptance' && $state === 'acceptance' && !TaskAutomation::missingEvidence($record));
-            })->keys()->all();
+            })->keys()->all() : [];
             return ['task' => $task, 'automation' => $record, 'run' => $run, 'reviews' => $reviews,
                 'expired' => $run && $run->expires_at->isPast() && in_array($run->status, ['queued', 'running', 'waiting'], true)];
         });
         $versions = ProjectAutomation::pendingReviews($user->userid, $projectId);
-        return Base::retSuccess('success', ['versions' => $versions, 'items' => $items, 'total' => $records->total(), 'page' => $records->currentPage(), 'last_page' => $records->lastPage()]);
+        return Base::retSuccess('success', ['versions' => $versions, 'items' => $items->values(), 'total' => $records->total(),
+            'page' => $records->currentPage(), 'last_page' => $records->lastPage(), 'filter' => $activeFilter]);
     }
 
     private function editableTask(): ProjectTask

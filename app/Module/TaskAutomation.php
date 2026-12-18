@@ -199,6 +199,7 @@ class TaskAutomation
         // Existing human requirements are preserved even when risk is reduced.
         $task->delivery_gates = $gates ?: null;
         $task->save();
+        TaskDeliveryGate::syncIndex($task);
     }
 
     public static function current(ProjectTask $task, ?int $revision = null): ProjectTaskAutomation
@@ -237,6 +238,7 @@ class TaskAutomation
     {
         $record->revision++;
         $record->waiting_reason = $reason;
+        $record->next_review_at = null;
         $record->save();
         $runs = ProjectAgentRun::whereTaskId($task->id)->whereIn('status', ['queued', 'running', 'waiting']);
         $runs->update($preserveRuns ? ['task_revision' => $record->revision] : ['status' => 'cancelled', 'secret_hash' => null]);
