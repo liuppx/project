@@ -197,13 +197,18 @@ class TaskAutomationController extends AbstractController
         }
         $applyFilter($baseQuery, $activeFilter);
         $page = max(1, (int) Request::input('page', 1));
-        $records = $baseQuery->orderByDesc('updated_at')->paginate(50, ['*'], 'page', $page);
-        $ids = $records->getCollection()->pluck('task_id');
+        $pageSize = 50;
+        $total = (int) $baseQuery->count();
+        $lastPage = max(1, (int) ceil($total / $pageSize));
+        $page = min($page, $lastPage);
+        $records = (clone $baseQuery)->orderByDesc('updated_at')->orderByDesc('project_task_automations.id')
+            ->forPage($page, $pageSize)->get();
+        $ids = $records->pluck('task_id');
         $tasks = ProjectTask::whereIn('id', $ids)->get(['id', 'project_id', 'name', 'delivery_gates', 'flow_item_name', 'flow_item_id'])->keyBy('id');
         $runs = ProjectAgentRun::whereIn('task_id', $ids)->orderByDesc('id')->get()->unique('task_id')->keyBy('task_id');
         $states = \App\Models\ProjectFlowItem::whereIn('id', $tasks->pluck('flow_item_id')->filter())->get()->keyBy('id');
         $needReviews = !in_array($activeFilter, ['running', 'waiting'], true);
-        $items = $records->getCollection()->map(function ($record) use ($tasks, $runs, $states, $user, $needReviews) {
+        $items = $records->map(function ($record) use ($tasks, $runs, $states, $user, $needReviews) {
             $task = $tasks[$record->task_id];
             $run = $runs[$record->task_id] ?? null;
             $state = $states[$task->flow_item_id]?->workflow_key;
@@ -218,8 +223,8 @@ class TaskAutomationController extends AbstractController
                 'expired' => $run && $run->expires_at->isPast() && in_array($run->status, ['queued', 'running', 'waiting'], true)];
         });
         $versions = ProjectAutomation::pendingReviews($user->userid, $projectId);
-        return Base::retSuccess('success', ['versions' => $versions, 'items' => $items->values(), 'total' => $records->total(),
-            'page' => $records->currentPage(), 'last_page' => $records->lastPage(), 'filter' => $activeFilter]);
+        return Base::retSuccess('success', ['versions' => $versions, 'items' => $items->values(), 'total' => $total,
+            'page' => $page, 'last_page' => $lastPage, 'filter' => $activeFilter]);
     }
 
     private function editableTask(): ProjectTask

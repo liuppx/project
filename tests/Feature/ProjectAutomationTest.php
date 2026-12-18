@@ -711,6 +711,29 @@ class ProjectAutomationTest extends TestCase
         $this->assertSame('running', $payload['data']['filter']);
     }
 
+    public function test_workbench_clamps_page_after_filtered_results_shrink(): void
+    {
+        $this->managed();
+        $runningId = 2;
+        DB::table('project_tasks')->insert(['id' => $runningId, 'project_id' => 1, 'flow_item_id' => 10]);
+        DB::table('project_task_users')->insert(['task_id' => $runningId, 'userid' => 2]);
+        $runningTask = ProjectTask::findOrFail($runningId);
+        $record = TaskAutomation::initialize($runningTask);
+        ProjectAgentRun::createInstance([
+            'project_id' => 1, 'task_id' => $runningId, 'task_revision' => $record->revision,
+            'requested_by' => 1, 'status' => 'running', 'capabilities' => [], 'expires_at' => now()->addHour(),
+        ])->save();
+
+        RequestContext::save('auth', User::fillInstance(['userid' => 2]));
+        request()->replace(['page' => 500, 'filter' => 'running']);
+        $payload = (new TaskAutomationController)->workbench();
+
+        $this->assertSame(1, $payload['data']['total']);
+        $this->assertSame(1, $payload['data']['page']);
+        $this->assertSame(1, $payload['data']['last_page']);
+        $this->assertSame([$runningId], collect($payload['data']['items'])->pluck('task.id')->all());
+    }
+
     public function test_workbench_review_filter_uses_actionable_gate_index(): void
     {
         $task = $this->managed();
