@@ -5,10 +5,12 @@ namespace Tests\Feature;
 use App\Http\Controllers\Api\PassportController;
 use App\Http\Controllers\Api\WalletAuthController;
 use App\Models\User;
+use App\Models\UserWallet;
 use App\Module\Base;
 use App\Services\Wallet\IdentityCredentialVerifier;
 use App\Services\Wallet\IdentityPresentationVerifier;
 use Firebase\JWT\JWT;
+use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
@@ -38,6 +40,8 @@ class ExpiredTestIdentityCredentialVerifier extends IdentityCredentialVerifier
 
 class PassportLoginFlowTest extends TestCase
 {
+    use DatabaseTransactions;
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -141,6 +145,58 @@ class PassportLoginFlowTest extends TestCase
         $cached = Cache::get($this->cacheKey($sessionId));
         $this->assertSame('authorization-code', $cached['authorization_code']);
         $this->assertSame('approved', $cached['status']);
+    }
+
+    public function test_approved_passport_login_returns_token_and_user_profile(): void
+    {
+        $user = User::createInstance([
+            'email' => 'passport-success@example.test',
+            'nickname' => 'Passport user',
+            'identity' => '',
+            'encrypt' => 'passport-encrypt',
+            'password' => md5('fixture'),
+            'email_verity' => 1,
+        ]);
+        $user->save();
+
+        $did = 'did:yeying:wid_' . substr(hash('sha256', uniqid('', true)), 0, 22);
+        $address = '0x' . substr(hash('sha256', uniqid('', true)), 0, 40);
+        UserWallet::createInstance([
+            'userid' => $user->userid,
+            'chain' => 'eip155',
+            'chain_id' => '1',
+            'address' => $address,
+            'address_normalized' => $address,
+            'wallet_identity_did' => $did,
+        ])->save();
+
+        $sessionId = (string) Str::uuid();
+        Cache::put($this->cacheKey($sessionId), [
+            'request_id' => 'passport-request-success',
+            'code_verifier' => 'verifier',
+            'redirect_uri' => 'http://project.test/api/passport/callback',
+            'authorization_code' => 'authorization-code',
+            'status' => 'approved',
+            'app_id' => 'project-test',
+        ], 300);
+
+        $controller = new TestPassportController();
+        $controller->responses[] = Base::retSuccess('success', [
+            'did' => $did,
+            'walletAddress' => $address,
+            'credentials' => [],
+        ]);
+        Request::replace(['session_id' => $sessionId]);
+
+        $result = $controller->login__status();
+
+        $this->assertSame(1, $result['ret']);
+        $this->assertSame('approved', $result['data']['status']);
+        $this->assertSame($user->userid, $result['data']['userid']);
+        $this->assertSame($user->email, $result['data']['email']);
+        $this->assertNotEmpty($result['data']['token']);
+        $this->assertNull(Cache::get($this->cacheKey($sessionId)));
+        $this->assertCount(1, $controller->requests);
     }
 
     public function test_verified_passport_email_claim_fills_placeholder_project_email(): void

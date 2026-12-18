@@ -237,10 +237,9 @@ class PassportController extends AbstractController
             'event' => 'passport_login_completed',
             'session_id' => substr($sessionId, 0, 12),
             'request_id' => substr((string)($cache['request_id'] ?? ''), 0, 18),
-            'userid' => $login['data']->userid ?? null,
+            'userid' => $login['data']['userid'] ?? null,
         ]);
-        return Base::retSuccess('success', array_merge($login['data']->toArray(), [
-            'token' => $login['data']->token,
+        return Base::retSuccess('success', array_merge($login['data'], [
             'status' => 'approved',
         ]));
     }
