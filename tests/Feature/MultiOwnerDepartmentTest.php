@@ -79,7 +79,7 @@ class MultiOwnerDepartmentTest extends TestCase
     /**
      * 创建测试部门，自动创建关联部门群。
      */
-    private function makeDepartment(int $ownerUserid, string $name = null): UserDepartment
+    private function makeDepartment(int $ownerUserid, ?string $name = null): UserDepartment
     {
         $name = $name ?? 'Dept_' . substr(md5(uniqid('', true)), 0, 6);
         $dept = UserDepartment::createInstance();
