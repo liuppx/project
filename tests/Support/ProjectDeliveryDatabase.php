@@ -16,7 +16,9 @@ trait ProjectDeliveryDatabase
         parent::setUp();
         RequestContext::clean();
         request()->attributes->remove('automation_token');
-        config()->set('database.connections.delivery_test', ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => '']);
+        // Production uses a table prefix. Keep the isolated automation tests
+        // representative so raw SQL that bypasses Laravel's prefix grammar fails here.
+        config()->set('database.connections.delivery_test', ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => 'pre_']);
         DB::setDefaultConnection('delivery_test');
         Event::fake();
         Schema::create('projects', function (Blueprint $table) {

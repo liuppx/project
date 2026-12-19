@@ -153,7 +153,9 @@ class AutomationTokenService
         } catch (QueryException $e) {
             $sqlState = (string) ($e->errorInfo[0] ?? '');
             $driverCode = (int) ($e->errorInfo[1] ?? 0);
-            if ($sqlState !== '23505' && $driverCode !== 1062) {
+            $driverMessage = strtolower((string) ($e->errorInfo[2] ?? $e->getMessage()));
+            $uniqueConstraint = str_contains($driverMessage, 'unique constraint');
+            if ($sqlState !== '23505' && $driverCode !== 1062 && !$uniqueConstraint) {
                 throw $e;
             }
             self::audit($token, 'auth.verify', 'replayed_nonce', $request);

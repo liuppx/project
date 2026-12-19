@@ -144,8 +144,10 @@ class TaskAutomationController extends AbstractController
             throw new ApiException('参数错误');
         }
         $baseQuery = ProjectTaskAutomation::whereIn('task_id', $query->select('project_tasks.id'));
+        // Raw aggregate expressions bypass Laravel's automatic table-prefix handling.
+        $latestRunId = DB::connection()->getQueryGrammar()->wrap('latest_run.id');
         $latestRun = DB::table('project_agent_runs as latest_run')
-            ->selectRaw('MAX(latest_run.id)')
+            ->selectRaw("MAX({$latestRunId})")
             ->whereColumn('latest_run.task_id', 'project_task_automations.task_id');
         $applyFilter = function ($builder, string $candidate) use ($user, $latestRun): void {
             if ($candidate === 'review') {
