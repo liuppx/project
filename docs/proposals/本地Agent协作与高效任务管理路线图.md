@@ -1,7 +1,7 @@
 # 本地 Agent 协作与高效任务管理路线图
 
-> - **状态** Project PR #69 与 Marketplace PR #24 已合并。PJ-AUTO-001 至 007 在上一隔离源码批次为 7/7。PJ-AUTO-008 在 Project `020bbbb` 隔离源码环境最终运行 1/1 通过，覆盖任务详情暂停与恢复。生产最后核验为 v0.0.42
-> - **评估基线** 本地 `main` 的 `020bbbb`，包含执行接口、skill 本地 CLI、工作台筛选和页码边界修复
+> - **状态** Project PR #69 与 Marketplace PR #24 已合并。PJ-AUTO-001 至 007 在上一隔离源码批次为 7/7，PJ-AUTO-008 与 PJ-AUTO-009 在 Project `020bbbb` 隔离源码环境各通过 1/1。最新改动已提交为 [Project PR #70](https://github.com/yeying-community/project/pull/70)、[Marketplace PR #25](https://github.com/yeying-community/marketplace/pull/25) 和 [Tester PR #102](https://github.com/yeying-community/tester/pull/102)，仍待社区评审与合并。生产最后核验为 v0.0.42
+> - **评估基线** 暂停用例运行时的 Project 源码为个人 `main` 提交 `020bbbb`，包含执行接口、skill 本地 CLI、工作台筛选和页码边界修复。当前工作进展见上述三个 PR
 > - **核对日期** 2026-12-19
 > - **生产说明** 2026-12-18 的生产只读核验仍显示 v0.0.42，基础健康检查、自动化关卡迁移及关键源文件已核验。PR #69 已合并到社区主分支，但尚未确认部署
 
@@ -27,7 +27,7 @@ Project 更适合作为任务控制与证据记录中心。本地模型和开发
 | 时间与费用 | 运行期限和失败次数提供基础上限 | 尚无每任务的模型费用预算、实际用量和可信来源。Project 过期不能停止本地模型进程 |
 | 人工审核 | 仪表盘有自动化审核、执行和等待事项，分类由服务端筛选后分页 | 尚未围绕决策紧急度、等待时长和证据差异优化审核队列与通知 |
 | GitHub、Tester 与 Deployer | 有 GitHub PR/CI 核验、SHA 绑定、签名证据接收、周期对账和重试实现 | 真实回调、签名轮换、分支保护要求和失败恢复仍需系统验收。GitHub 分支评审规则依赖仓库自身配置 |
-| 本地 skill | PR #24 已合并本地执行命令，可读取上下文、请求和领取运行、报告结果、关联 GitHub 目标。真实 CLI 与隔离 LaravelS 已完成端到端 HTTP 闭环。领取与回报响应丢失可恢复，修订失效、运行过期和令牌撤销会被拒绝。Marketplace 当前本地工作区会清除确定失效运行的密钥，可修正错误则保留可用密钥 | PJ-AUTO-008、009 暂停流程已在隔离实例通过，状态文件写入故障和恢复已有单元及 HTTP 模拟回归。客户端合作式停止能力与可核实的模型费用待验证 |
+| 本地 skill | PR #24 已合并本地执行命令，可读取上下文、请求和领取运行、报告结果、关联 GitHub 目标。真实 CLI 与隔离 LaravelS 已完成端到端 HTTP 闭环。领取与回报响应丢失可恢复，修订失效、运行过期和令牌撤销会被拒绝。Marketplace [PR #25](https://github.com/yeying-community/marketplace/pull/25) 补充明确拒绝后的密钥清理与落盘故障恢复 | PJ-AUTO-008、009 暂停流程已在隔离实例通过，状态文件写入故障和恢复已有单元及 HTTP 模拟回归。客户端合作式停止能力与可核实的模型费用待验证 |
 | 质量与安全 | 服务端限制令牌范围、任务版本、运行期限和允许动作，Agent 不能批准自己的关卡 | 当前风险主要依赖执行约定，尚未完整识别代码差异中的风险。还需验证恶意指令、成本耗尽、成员中止及密钥轮换 |
 
 Project PR #66、#68、#69，Marketplace PR #24，以及 Tester PR #95、#97 已合并。生产 v0.0.42 包含 Project 执行接口和工作台分类筛选，尚未包含 PR #69 的工作台页码边界修复。本地 Skill CLI 与隔离 LaravelS 的主链路已完成验收，真实模型客户端及 GitHub、Tester、Deployer 回调仍待验证。
@@ -192,10 +192,12 @@ Project 不执行部署命令。Tester、GitHub 证据、Deployer 签名回调�
 
 截至 2026-12-18，Project PR #66、#68、#69、Marketplace PR #24，以及 Tester PR #95、#97 均已合并。生产 `/opt/deploy/project` 仍指向 v0.0.42，包含 Project 执行接口和工作台服务端筛选，尚未包含 PR #69 的页码边界修复。升级生产应按项目发布流程单独执行。
 
-Marketplace 的 `yeying-project` 已有 Agent 执行命令、独立 `agent_execution` 令牌配置、任务执行上下文、请求、领取、回报和 GitHub 目标核验。领取凭据保存于权限为 `0600` 的本地状态文件。Project 服务端不调度模型或运行 shell，Skill 在本机客户端运行。本地 `main` 工作区新增的拒绝状态清理及落盘故障回归尚未提交。
+Marketplace 的 `yeying-project` 已有 Agent 执行命令、独立 `agent_execution` 令牌配置、任务执行上下文、请求、领取、回报和 GitHub 目标核验。领取凭据保存于权限为 `0600` 的本地状态文件。Project 服务端不调度模型或运行 shell，Skill 在本机客户端运行。截至 2026-12-18，本地 `main` 工作区新增的拒绝状态清理及落盘故障回归尚未提交。
 
 共享 Tester 已维护 PJ-AUTO-006，覆盖领取恢复、终态回报、失败与重试、暂停和令牌权限边界；PJ-AUTO-007 覆盖工作台分类先筛选再分页。2026-12-18 在隔离源码环境运行 PJ-AUTO-001 至 007，7 项通过，0 失败、0 跳过。首次运行发现带表前缀的聚合别名问题，已在本地修复并增加 Feature 回归。该批证据包含 Project 社区源码快照和 `TaskAutomationController.php` 本地修复叠加，不是上游干净快照结果。2026-12-19，PJ-AUTO-008 在 Project 个人 `main` 提交 `020bbbb` 的隔离实例运行 1/1 通过。Marketplace Skill 本地工作区回归为 77 项通过，Project Laravel HTTP 路由固定签名验证和真实 Skill CLI 的 LaravelS 闭环也已通过。环境、差异和截图见[项目自动化验证记录](../development/项目自动化验证记录.md)。
 
 生产健康、关卡迁移和核心源文件已于 2026-12-18 只读核验。生产 v0.0.42 的 HTTP 健康检查通过。真实模型任务、模型费用核算、本机进程停止、GitHub/Tester/Deployer 回调以及生产升级仍未完成验证。暂停后的网页登录流程已由 PJ-AUTO-008 在隔离服务通过。具体验证记录见[项目自动化验证记录](../development/项目自动化验证记录.md)。
 
-下一步先评估 Codex、Claude 等宿主能否暴露可核实的合作式停止接口，并明确它不能保证终止操作系统中的进程。随后再用可复核的低风险试点建立时间、费用和人工审核基线，设计预算和超限后的人工接管提示。Project、Marketplace 和 Tester 改动仍在各自本地 `main` 工作区，尚未提交或创建 PR。
+2026-12-19，Project、Marketplace 和 Tester 的相关修复与回归已分别提交到个人 `main` 并创建上述三个社区 PR，当前均待评审。没有合并 PR、升级生产或启动真实模型任务。
+
+下一步先用模拟长运行进程和 Project 响应验证本地控制器的轮询、宿主停止请求、超时清理、进程组退出及重启恢复。该模拟通过后，再用无生产写权限的低风险真实任务建立时间、模型用量来源和人工审核耗时基线，并据此设计预算及超限接管提示。宿主停止请求、操作系统进程退出和 Project 写入凭据撤销必须分别验收。
