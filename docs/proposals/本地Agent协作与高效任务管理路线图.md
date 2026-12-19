@@ -1,9 +1,9 @@
 # 本地 Agent 协作与高效任务管理路线图
 
-> - **状态** Project PR #69 与 Marketplace PR #24 已合并。PJ-AUTO-001 至 007 在上一隔离源码批次为 7/7，PJ-AUTO-008 与 PJ-AUTO-009 在 Project `020bbbb` 隔离源码环境各通过 1/1。最新改动已提交为 [Project PR #70](https://github.com/yeying-community/project/pull/70)、[Marketplace PR #25](https://github.com/yeying-community/marketplace/pull/25) 和 [Tester PR #102](https://github.com/yeying-community/tester/pull/102)，仍待社区评审与合并。生产最后核验为 v0.0.42
-> - **评估基线** 暂停用例运行时的 Project 源码为个人 `main` 提交 `020bbbb`，包含执行接口、skill 本地 CLI、工作台筛选和页码边界修复。当前工作进展见上述三个 PR
+> - **状态** Project PR #70、#71、Marketplace PR #25 和 Tester PR #102 均已合并。PJ-AUTO-001 至 007 在隔离源码批次为 7/7，PJ-AUTO-008 与 PJ-AUTO-009 在 Project `020bbbb` 隔离源码环境各通过 1/1。生产已于 2026-12-19 升级到 v0.0.45，升级后基础健康、依赖、迁移与静态资源核验通过
+> - **评估基线** 生产版本来源为 PR #71 合并提交 `5a3a2f4`。下一轮以已合并的暂停服务端边界和本地 Skill CLI 为基础，验证本机前台执行器的协作停止与进程组清理
 > - **核对日期** 2026-12-19
-> - **生产说明** 2026-12-18 的生产只读核验仍显示 v0.0.42，基础健康检查、自动化关卡迁移及关键源文件已核验。PR #69 已合并到社区主分支，但尚未确认部署
+> - **生产说明** 2026-12-19 的升级后只读核验确认服务和静态版本一致，HTTP、数据库、Redis、所有迁移和 manifest 静态文件均正常。该检查没有覆盖真实模型会话、本机进程停止、生产业务写入或外部回调
 
 本文把已合并的 AI 项目管理能力与下一阶段的开发工作分开说明。系统目标和安全边界以[AI 主导开发的项目管理升级方案](./AI主导开发的项目管理升级方案.md)为准，当前实现范围以[AI 协作交付](../business/AI协作交付.md)、[项目自动化交付实现](../architecture/项目自动化交付.md)和[验证记录](../development/项目自动化验证记录.md)为准。
 
@@ -190,13 +190,13 @@ Project 不执行部署命令。Tester、GitHub 证据、Deployer 签名回调�
 
 ## 已合并能力与未完成验收
 
-截至 2026-12-18，Project PR #66、#68、#69、Marketplace PR #24，以及 Tester PR #95、#97 均已合并。生产 `/opt/deploy/project` 仍指向 v0.0.42，包含 Project 执行接口和工作台服务端筛选，尚未包含 PR #69 的页码边界修复。升级生产应按项目发布流程单独执行。
+截至 2026-12-19，Project PR #66、#68、#69、#70、#71，Marketplace PR #24、#25，以及 Tester PR #95、#97、#102 均已合并。生产 `/opt/deploy/project` 与静态版本均指向 v0.0.45，对应 PR #71 合并提交 `5a3a2f4`。升级后只读核验详见[项目自动化验证记录](../development/项目自动化验证记录.md)。
 
-Marketplace 的 `yeying-project` 已有 Agent 执行命令、独立 `agent_execution` 令牌配置、任务执行上下文、请求、领取、回报和 GitHub 目标核验。领取凭据保存于权限为 `0600` 的本地状态文件。Project 服务端不调度模型或运行 shell，Skill 在本机客户端运行。截至 2026-12-18，本地 `main` 工作区新增的拒绝状态清理及落盘故障回归尚未提交。
+Marketplace 的 `yeying-project` 已有 Agent 执行命令、独立 `agent_execution` 令牌配置、任务执行上下文、请求、领取、回报和 GitHub 目标核验。领取凭据保存于权限为 `0600` 的本地状态文件。Project 服务端不调度模型或运行 shell，Skill 在本机客户端运行。本轮新增本机执行监督器，覆盖暂停、修订变化、运行终态、控制面断连超时、进程身份校验、重启恢复、进程组清理和状态落盘失败清理。
 
 共享 Tester 已维护 PJ-AUTO-006，覆盖领取恢复、终态回报、失败与重试、暂停和令牌权限边界；PJ-AUTO-007 覆盖工作台分类先筛选再分页。2026-12-18 在隔离源码环境运行 PJ-AUTO-001 至 007，7 项通过，0 失败、0 跳过。首次运行发现带表前缀的聚合别名问题，已在本地修复并增加 Feature 回归。该批证据包含 Project 社区源码快照和 `TaskAutomationController.php` 本地修复叠加，不是上游干净快照结果。2026-12-19，PJ-AUTO-008 在 Project 个人 `main` 提交 `020bbbb` 的隔离实例运行 1/1 通过。Marketplace Skill 本地工作区回归为 77 项通过，Project Laravel HTTP 路由固定签名验证和真实 Skill CLI 的 LaravelS 闭环也已通过。环境、差异和截图见[项目自动化验证记录](../development/项目自动化验证记录.md)。
 
-生产健康、关卡迁移和核心源文件已于 2026-12-18 只读核验。生产 v0.0.42 的 HTTP 健康检查通过。真实模型任务、模型费用核算、本机进程停止、GitHub/Tester/Deployer 回调以及生产升级仍未完成验证。暂停后的网页登录流程已由 PJ-AUTO-008 在隔离服务通过。具体验证记录见[项目自动化验证记录](../development/项目自动化验证记录.md)。
+生产 v0.0.45 的升级后只读检查通过，但未执行生产业务写入。监督器在本机模拟 Project 状态和长运行子进程的测试已通过，覆盖暂停轮询、合作式停止、进程组清理、监督器重启恢复和状态落盘失败清理。真实模型任务、费用核算、本机真实宿主中断、脱离 session 的后台进程以及 GitHub/Tester/Deployer 回调仍待验收。具体验证记录见[项目自动化验证记录](../development/项目自动化验证记录.md)。
 
 2026-12-19，Project、Marketplace 和 Tester 的相关修复与回归已分别提交到个人 `main` 并创建上述三个社区 PR，当前均待评审。没有合并 PR、升级生产或启动真实模型任务。
 
