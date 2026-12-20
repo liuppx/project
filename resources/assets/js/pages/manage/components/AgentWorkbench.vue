@@ -57,23 +57,23 @@ export default {
         markFilterSelected() {
             this.filterTouched = true;
             this.page = 1;
-            this.load();
+            this.load(true);
         },
         showAll() {
             this.filter = 'all';
             this.filterTouched = true;
             this.page = 1;
-            this.load();
+            this.load(true);
         },
         runStatus(item) {
             if (item.automation.paused) return this.$L('已暂停');
             if (item.expired) return this.$L('已过期');
             return {queued: this.$L('排队中'), running: this.$L('执行中'), waiting: this.$L('等待处理'), failed: this.$L('失败'), succeeded: this.$L('执行成功'), expired: this.$L('已过期'), cancelled: this.$L('已取消')}[item.run?.status] || this.$L('未启动');
         },
-        changePage(page) { this.page = page; this.load(); },
-        async load() {
+        changePage(page) { this.page = page; this.load(true); },
+        async load(queueIfBusy = false) {
             if (this.loading) {
-                this.reloadRequested = true;
+                if (queueIfBusy) this.reloadRequested = true;
                 return;
             }
             this.loading = true;
