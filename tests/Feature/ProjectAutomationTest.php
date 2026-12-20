@@ -847,6 +847,7 @@ class ProjectAutomationTest extends TestCase
 
         $this->assertSame(1, $payload['data']['total']);
         $this->assertSame([$task->id], collect($payload['data']['items'])->pluck('task.id')->all());
+        $this->assertSame(['solution'], $payload['data']['items'][0]['reviews']);
     }
 
     public function test_legacy_configuration_writes_cannot_bypass_managed_versions(): void

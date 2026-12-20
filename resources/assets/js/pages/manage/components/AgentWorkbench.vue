@@ -22,7 +22,7 @@
             <li v-for="item in filtered" :key="item.task.id">
                 <button class="task-link" @click="$store.dispatch('openTask', {id: item.task.id})">#{{item.task.id}} {{item.task.name}}</button>
                 <span>v{{item.automation.revision}} · {{runStatus(item)}}</span>
-                <strong v-if="item.reviews.length">{{$L('等待你的审核')}}</strong>
+                <span v-for="kind in item.reviews" :key="`review-${kind}`" class="review-label">{{reviewLabel(kind)}}</span>
                 <p v-if="item.automation.waiting_reason">{{item.automation.waiting_reason}}</p>
                 <p v-if="item.run && item.run.identity">{{item.run.identity.client}} · {{item.run.identity.model || $L('未提供可核实的模型标识')}}</p>
             </li>
@@ -70,6 +70,9 @@ export default {
             if (item.expired) return this.$L('已过期');
             return {queued: this.$L('排队中'), running: this.$L('执行中'), waiting: this.$L('等待处理'), failed: this.$L('失败'), succeeded: this.$L('执行成功'), expired: this.$L('已过期'), cancelled: this.$L('已取消')}[item.run?.status] || this.$L('未启动');
         },
+        reviewLabel(kind) {
+            return {solution: this.$L('方案评审'), deployment: this.$L('部署确认'), acceptance: this.$L('最终验收')}[kind] || this.$L('等待你的审核');
+        },
         changePage(page) { this.page = page; this.load(true); },
         async load(queueIfBusy = false) {
             if (this.loading) {
@@ -111,6 +114,7 @@ h2 { font-size: 16px; line-height: 22px; }
 ul { list-style: none; max-height: 260px; overflow: auto; margin: 8px 0; padding: 0; }
 li { padding: 12px 0; border-top: 1px solid rgba(128,128,128,.15); }
 li span, li strong { margin-left: 12px; }
+li .review-label { display: inline-block; padding: 1px 7px; border-radius: 10px; color: #8a5a00; background: rgba(255, 193, 7, .14); font-size: 12px; }
 li p { margin: 6px 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 h3 { margin-top: 14px; font-size: 14px; }
 .task-link { background: transparent; color: #2d8cf0; cursor: pointer; border: 0; text-align: left; }
