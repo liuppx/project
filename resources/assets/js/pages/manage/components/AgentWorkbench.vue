@@ -8,13 +8,13 @@
             <Button size="small" :loading="loading" @click="load">{{$L('刷新')}}</Button>
         </header>
         <Alert v-if="error" type="error">{{error}}</Alert>
-        <RadioGroup v-if="total" v-model="filter" type="button" size="small" @on-change="markFilterSelected">
+        <RadioGroup v-if="total || filterTouched" v-model="filter" type="button" size="small" @on-change="markFilterSelected">
             <Radio label="review">{{$L('需要我审核')}}</Radio>
             <Radio label="running">{{$L('Agent 执行中')}}</Radio>
             <Radio label="waiting">{{$L('等待与异常')}}</Radio>
             <Radio label="all">{{$L('全部')}}</Radio>
         </RadioGroup>
-        <div v-if="total && !filtered.length && !loading" class="workbench-empty">
+        <div v-if="(total || filterTouched) && !filtered.length && !loading" class="workbench-empty">
             <span>{{$L('当前分类暂无事项')}}</span>
             <Button v-if="filter !== 'all'" type="text" size="small" @click="showAll">{{$L('查看全部')}}</Button>
         </div>
