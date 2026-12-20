@@ -54,7 +54,7 @@ Project 负责项目、任务、文件协作、成员权限和交付审核。本
 - **实验性**用于明确标注适用条件和限制的试验内容。
 - **已废弃**标注替代来源，**历史文档**保存在 `archive/`，供追溯背景。
 
-当前生产发布目录为 v0.0.45，服务和 Web 静态版本均对应 Project PR #71 合并提交 `5a3a2f4`。进程、HTTP、MySQL、Redis、migration 和 267 个 manifest 静态资源核验通过，最近 3 小时未检出 ERROR/CRITICAL。生产基础升级检查不覆盖真实模型会话、外部签名回调和 Agent 本机进程停止。详细结果见[验证记录](./development/项目自动化验证记录.md)。
+当前生产发布目录为 v0.0.46，服务和 Web 静态版本均对应 Project PR #72 合并提交 `26dec74`。进程、HTTP、MySQL、Redis、migration 和 267 个 manifest 静态资源核验通过，最近 3 小时未检出 ERROR/CRITICAL。生产基础升级检查不覆盖真实模型会话、外部签名回调和 Agent 本机宿主中断。详细结果见[验证记录](./development/项目自动化验证记录.md)。
 
 ## 维护方式
 

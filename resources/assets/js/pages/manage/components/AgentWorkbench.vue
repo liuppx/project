@@ -41,7 +41,7 @@
 import ProjectAutomation from './ProjectAutomation.vue';
 export default {
     components: {ProjectAutomation},
-    data() { return {items: [], versions: [], total: 0, page: 1, filter: 'auto', filterTouched: false, loading: false, error: '', configVisible: false, selectedProject: 0}; },
+    data() { return {items: [], versions: [], total: 0, page: 1, filter: 'auto', filterTouched: false, loading: false, reloadRequested: false, error: '', configVisible: false, selectedProject: 0}; },
     mounted() { this.load(); },
     activated() { this.load(); },
     computed: {
@@ -57,7 +57,7 @@ export default {
         markFilterSelected() {
             this.filterTouched = true;
             this.page = 1;
-            if (!this.loading) this.load();
+            this.load();
         },
         showAll() {
             this.filter = 'all';
@@ -72,18 +72,31 @@ export default {
         },
         changePage(page) { this.page = page; this.load(); },
         async load() {
-            if (this.loading) return;
+            if (this.loading) {
+                this.reloadRequested = true;
+                return;
+            }
             this.loading = true;
             this.error = '';
+            const requestedFilter = this.filter;
+            const requestedPage = this.page;
             try {
-                const {data} = await this.$store.dispatch('call', {url: 'project/execution/workbench', data: {page: this.page, filter: this.filter}});
-                this.items = data.items;
-                this.versions = data.versions;
-                this.total = data.total;
-                this.page = data.page;
-                if (!this.filterTouched) this.filter = data.filter;
-            } catch ({msg}) { this.error = msg || this.$L('加载失败'); }
-            finally { this.loading = false; }
+                const {data} = await this.$store.dispatch('call', {url: 'project/execution/workbench', data: {page: requestedPage, filter: requestedFilter}});
+                if (requestedFilter === this.filter && requestedPage === this.page) {
+                    this.items = data.items;
+                    this.versions = data.versions;
+                    this.total = data.total;
+                    this.page = data.page;
+                    if (!this.filterTouched) this.filter = data.filter;
+                }
+            } catch (error) {
+                if (requestedFilter === this.filter && requestedPage === this.page) this.error = error?.msg || this.$L('加载失败');
+            } finally {
+                this.loading = false;
+                const reloadRequested = this.reloadRequested;
+                this.reloadRequested = false;
+                if (reloadRequested) this.load();
+            }
         },
     },
 };
