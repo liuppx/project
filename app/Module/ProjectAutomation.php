@@ -70,6 +70,8 @@ class ProjectAutomation
                 }
                 return ['configuration' => ProjectAutomationSchema::configuration($decoded), 'provenance' => [
                     'source' => 'project-ai', 'model' => $result['data']['model'] ?? null,
+                    'model_provider' => $result['data']['model_provider'] ?? null,
+                    'model_source' => $result['data']['model_source'] ?? null,
                     'model_missing_reason' => empty($result['data']['model']) ? 'AI 服务未返回可核实的模型标识' : null,
                     'generated_at' => now()->toIso8601String(), 'attempts' => $attempt + 1,
                     'context_digest' => hash('sha256', $goal . "\n" . $repository),
@@ -185,7 +187,7 @@ class ProjectAutomation
     private static function saveVersion(Project $project, array $configuration, array $provenance, int $userid, int $base): ProjectAutomationVersion
     {
         // Keep only declared metadata. Credentials and arbitrary prompts are never persisted here.
-        $provenance = array_intersect_key($provenance, array_flip(['source', 'model', 'model_missing_reason', 'session_id', 'generated_at', 'attempts', 'context_digest']));
+        $provenance = array_intersect_key($provenance, array_flip(['source', 'model', 'model_provider', 'model_source', 'model_missing_reason', 'session_id', 'generated_at', 'attempts', 'context_digest']));
         if (strlen(json_encode($provenance)) > 4000) {
             throw new ApiException('执行身份信息过长');
         }

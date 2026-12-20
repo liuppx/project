@@ -322,7 +322,7 @@ class AI
      *                        role: system | user | assistant
      * @param int $timeout 超时时间（秒）
      * @param bool $noCache 是否禁用缓存
-     * @return array 返回结果，成功时 data 包含 content 字段
+     * @return array 返回结果，成功时 data 包含 content、model、model_provider 和 model_source 字段
      */
     public static function invoke(array $messages, int $timeout = 60, bool $noCache = true): array
     {
@@ -366,8 +366,13 @@ class AI
             return Base::retError('消息内容格式错误');
         }
 
-        // 构建缓存 key
-        $cacheKey = "AIInvoke::" . md5(json_encode($formattedMessages));
+        // Model metadata is part of this response, so a cache entry must follow provider changes too.
+        $cacheKey = "AIInvoke::" . md5(json_encode([
+            'vendor' => $provider['vendor'],
+            'model' => $provider['model'],
+            'base_url' => $provider['base_url'],
+            'messages' => $formattedMessages,
+        ]));
         if ($noCache) {
             Cache::forget($cacheKey);
         }
@@ -399,6 +404,10 @@ class AI
 
             return Base::retSuccess("success", [
                 'content' => $content,
+                // 该标识表示请求配置中的模型，不代表上游最终执行的模型。
+                'model' => $provider['model'],
+                'model_provider' => $provider['vendor'],
+                'model_source' => 'request_configuration',
             ]);
         });
 

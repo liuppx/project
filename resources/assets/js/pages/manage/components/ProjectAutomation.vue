@@ -23,7 +23,8 @@
         <div v-for="version in versions" :key="version.id" class="version">
             <strong>#{{version.id}} · {{statusName(version.status)}}</strong>
             <p>{{version.created_at}} · {{version.provenance.source}}</p>
-            <p v-if="version.provenance.model">{{version.provenance.model}}</p>
+            <p v-if="version.provenance.model && version.provenance.model_source === 'request_configuration'">{{$L('请求配置模型')}} · {{version.provenance.model_provider}} / {{version.provenance.model}}</p>
+            <p v-else-if="version.provenance.model">{{version.provenance.model}}</p>
             <p v-else>{{$L('未提供可核实的模型标识')}}</p>
             <details>
                 <summary>{{$L('查看配置与差异')}}</summary>

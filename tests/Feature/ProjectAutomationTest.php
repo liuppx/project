@@ -664,6 +664,22 @@ class ProjectAutomationTest extends TestCase
         $this->assertSame('pending', $removal->status);
     }
 
+    public function test_configuration_version_keeps_model_request_source(): void
+    {
+        $this->managed();
+        $project = Project::findOrFail(1);
+        $version = ProjectAutomation::propose($project, $this->configuration(), [
+            'source' => 'project-ai',
+            'model' => 'configured-model',
+            'model_provider' => 'openai-compatible',
+            'model_source' => 'request_configuration',
+        ], 1, (int) $project->automation_config_id);
+
+        $this->assertSame('configured-model', $version->provenance['model']);
+        $this->assertSame('openai-compatible', $version->provenance['model_provider']);
+        $this->assertSame('request_configuration', $version->provenance['model_source']);
+    }
+
     public function test_legacy_workflow_migration_requires_all_node_mappings(): void
     {
         $project = Project::find(1);
