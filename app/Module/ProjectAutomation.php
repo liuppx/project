@@ -51,11 +51,17 @@ class ProjectAutomation
             ['user', json_encode(['goal' => $goal, 'repository' => $repository], JSON_UNESCAPED_UNICODE)],
         ];
         $lastError = '';
+        $modelCalls = [];
         for ($attempt = 0; $attempt < 3; $attempt++) {
             $result = AI::invoke($messages, 45);
             if (Base::isError($result)) {
                 throw new ApiException('项目配置生成失败，请检查 AI 服务后重试');
             }
+            $call = array_intersect_key($result['data'], array_flip([
+                'request_id', 'response_id', 'response_trace_id', 'model', 'model_provider', 'model_source',
+                'response_model', 'response_model_source', 'response_usage', 'usage_source',
+            ]));
+            $modelCalls[] = $call;
             $content = $result['data']['content'] ?? '';
             $json = preg_replace('/^```(?:json)?\s*|\s*```$/', '', trim($content));
             try {
@@ -72,6 +78,9 @@ class ProjectAutomation
                     'source' => 'project-ai', 'model' => $result['data']['model'] ?? null,
                     'model_provider' => $result['data']['model_provider'] ?? null,
                     'model_source' => $result['data']['model_source'] ?? null,
+                    'response_model' => $result['data']['response_model'] ?? null,
+                    'response_model_source' => $result['data']['response_model_source'] ?? null,
+                    'model_calls' => $modelCalls,
                     'model_missing_reason' => empty($result['data']['model']) ? 'AI 服务未返回可核实的模型标识' : null,
                     'generated_at' => now()->toIso8601String(), 'attempts' => $attempt + 1,
                     'context_digest' => hash('sha256', $goal . "\n" . $repository),
@@ -83,6 +92,18 @@ class ProjectAutomation
             }
         }
         throw new ApiException('项目配置校验失败，请补充目标后重试', ['reason' => $lastError]);
+    }
+
+    public static function externalProvenance(array $provenance): array
+    {
+        unset($provenance['response_model'], $provenance['response_model_source'], $provenance['model_calls']);
+        $provenance['source'] = 'external-agent';
+        if (!empty($provenance['model'])) {
+            $provenance['model_source'] = 'client_reported';
+        } else {
+            unset($provenance['model_source']);
+        }
+        return $provenance;
     }
 
     public static function initialize(array $configuration, array $provenance, int $userid): Project
@@ -187,7 +208,10 @@ class ProjectAutomation
     private static function saveVersion(Project $project, array $configuration, array $provenance, int $userid, int $base): ProjectAutomationVersion
     {
         // Keep only declared metadata. Credentials and arbitrary prompts are never persisted here.
-        $provenance = array_intersect_key($provenance, array_flip(['source', 'model', 'model_provider', 'model_source', 'model_missing_reason', 'session_id', 'generated_at', 'attempts', 'context_digest']));
+        $provenance = array_intersect_key($provenance, array_flip([
+            'source', 'model', 'model_provider', 'model_source', 'response_model', 'response_model_source',
+            'model_calls', 'model_missing_reason', 'session_id', 'generated_at', 'attempts', 'context_digest',
+        ]));
         if (strlen(json_encode($provenance)) > 4000) {
             throw new ApiException('执行身份信息过长');
         }

@@ -673,11 +673,40 @@ class ProjectAutomationTest extends TestCase
             'model' => 'configured-model',
             'model_provider' => 'openai-compatible',
             'model_source' => 'request_configuration',
+            'response_model' => 'response-model-alias',
+            'response_model_source' => 'response_body',
+            'model_calls' => [[
+                'request_id' => 'request-123',
+                'response_trace_id' => 'trace-123',
+                'response_usage' => ['prompt_tokens' => 12, 'completion_tokens' => 7, 'total_tokens' => 19],
+                'usage_source' => 'response_body',
+            ]],
         ], 1, (int) $project->automation_config_id);
 
         $this->assertSame('configured-model', $version->provenance['model']);
         $this->assertSame('openai-compatible', $version->provenance['model_provider']);
         $this->assertSame('request_configuration', $version->provenance['model_source']);
+        $this->assertSame('response-model-alias', $version->provenance['response_model']);
+        $this->assertSame('request-123', $version->provenance['model_calls'][0]['request_id']);
+        $this->assertSame(19, $version->provenance['model_calls'][0]['response_usage']['total_tokens']);
+    }
+
+    public function test_external_provenance_cannot_claim_project_ai_response_metadata(): void
+    {
+        $provenance = ProjectAutomation::externalProvenance([
+            'source' => 'project-ai',
+            'model' => 'client-model',
+            'model_source' => 'request_configuration',
+            'response_model' => 'forged-response-model',
+            'response_model_source' => 'response_body',
+            'model_calls' => [['request_id' => 'forged-request-id']],
+        ]);
+
+        $this->assertSame('external-agent', $provenance['source']);
+        $this->assertSame('client_reported', $provenance['model_source']);
+        $this->assertArrayNotHasKey('response_model', $provenance);
+        $this->assertArrayNotHasKey('response_model_source', $provenance);
+        $this->assertArrayNotHasKey('model_calls', $provenance);
     }
 
     public function test_legacy_workflow_migration_requires_all_node_mappings(): void

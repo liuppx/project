@@ -24,8 +24,17 @@
             <strong>#{{version.id}} · {{statusName(version.status)}}</strong>
             <p>{{version.created_at}} · {{version.provenance.source}}</p>
             <p v-if="version.provenance.model && version.provenance.model_source === 'request_configuration'">{{$L('请求配置模型')}} · {{version.provenance.model_provider}} / {{version.provenance.model}}</p>
+            <p v-else-if="version.provenance.model && version.provenance.model_source === 'client_reported'">{{$L('外部客户端报告模型')}} · {{version.provenance.model_provider}} / {{version.provenance.model}}</p>
             <p v-else-if="version.provenance.model">{{version.provenance.model}}</p>
             <p v-else>{{$L('未提供可核实的模型标识')}}</p>
+            <details v-for="(call, index) in (version.provenance.model_calls || [])" :key="call.request_id || index" class="model-call">
+                <summary>{{$L('AI 调用记录')}} · {{call.request_id}}</summary>
+                <p v-if="call.response_model">{{$L('响应报告模型')}} · {{call.response_model}}</p>
+                <p v-if="call.response_id">{{$L('模型响应标识')}} · {{call.response_id}}</p>
+                <p v-if="call.response_trace_id">{{$L('响应追踪编号')}} · {{call.response_trace_id}}</p>
+                <p v-if="call.response_usage">{{$L('响应用量')}} · {{formatResponseUsage(call.response_usage)}}</p>
+                <p v-else>{{$L('响应未提供可识别的 Token 用量')}}</p>
+            </details>
             <details>
                 <summary>{{$L('查看配置与差异')}}</summary>
                 <div v-for="field in changedFields(version)" :key="field" class="difference">
@@ -78,6 +87,15 @@ export default {
     methods: {
         statusName(status) {
             return {pending: this.$L('待确认'), applied: this.$L('已应用'), rejected: this.$L('已退回')}[status] || status;
+        },
+        formatResponseUsage(usage) {
+            const input = usage.prompt_tokens ?? usage.input_tokens;
+            const output = usage.completion_tokens ?? usage.output_tokens;
+            if (input !== undefined && output !== undefined) return this.$L('输入 Token(*)，输出 Token(*)', input, output);
+            if (input !== undefined) return this.$L('输入 Token(*)', input);
+            if (output !== undefined) return this.$L('输出 Token(*)', output);
+            if (usage.total_tokens !== undefined) return this.$L('总 Token(*)', usage.total_tokens);
+            return this.$L('Token 用量已返回');
         },
         format(value) { return typeof value === 'string' ? value : JSON.stringify(value, null, 2); },
         changedFields(version) {
@@ -162,6 +180,7 @@ export default {
 .multiline, pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .version { border-top: 1px solid #e8eaec; padding: 16px 0; }
 .version p { margin: 8px 0; }
+.model-call { margin: 8px 0; overflow-wrap: anywhere; }
 .version button { margin: 8px 8px 0 0; }
 .mapping { display: flex; gap: 12px; align-items: center; margin: 10px 0; }
 .difference pre { background: rgba(128,128,128,.08); padding: 8px; }

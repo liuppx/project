@@ -6,6 +6,7 @@ use App\Models\Setting;
 use App\Models\User;
 use Cache;
 use Carbon\Carbon;
+use Illuminate\Support\Str;
 
 /**
  * AI 助手模块
@@ -322,7 +323,7 @@ class AI
      *                        role: system | user | assistant
      * @param int $timeout 超时时间（秒）
      * @param bool $noCache 是否禁用缓存
-     * @return array 返回结果，成功时 data 包含 content、model、model_provider 和 model_source 字段
+     * @return array 返回结果，成功时 data 包含响应内容和有限的模型调用来源元数据
      */
     public static function invoke(array $messages, int $timeout = 60, bool $noCache = true): array
     {
@@ -391,24 +392,25 @@ class AI
             $ai = new self($post);
             $ai->setProvider($provider);
             $ai->setTimeout($timeout);
+            $requestId = (string) Str::uuid();
+            $ai->setHeaders(['X-Request-ID' => $requestId]);
 
-            $res = $ai->request();
+            $res = $ai->request(true);
             if (Base::isError($res)) {
                 return Base::retError("AI 调用失败", $res);
             }
 
-            $content = $res['data'];
-            if (empty($content)) {
-                return Base::retError("AI 返回内容为空");
+            $normalized = AIInvokeResponse::fromHttpResponse($res['data'] ?? [], $requestId);
+            if (Base::isError($normalized)) {
+                return $normalized;
             }
 
-            return Base::retSuccess("success", [
-                'content' => $content,
+            return Base::retSuccess("success", array_merge($normalized['data'], [
                 // 该标识表示请求配置中的模型，不代表上游最终执行的模型。
                 'model' => $provider['model'],
                 'model_provider' => $provider['vendor'],
                 'model_source' => 'request_configuration',
-            ]);
+            ]));
         });
 
         if (Base::isError($result)) {
