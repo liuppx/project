@@ -1,8 +1,8 @@
 # AI 主导开发的项目管理升级方案
 
-> - **状态** Project、Marketplace 本地 skill 和共享 Tester 首轮代码已合并，隔离环境端到端验收与时间/费用预算仍待完成
+> - **状态** Project PR #73 与 Tester PR #106 正在社区评审，工作台筛选竞态修复与 PJ-302-006 隔离端到端回归已完成。真实模型会话、可核实用量和费用预算仍待验证
 > - **建议负责人** Project 维护者
-> - **证据核对日期** 2026-12-18
+> - **证据核对日期** 2026-12-20
 
 ## 当前实施来源
 
@@ -185,7 +185,7 @@ Project 首页建议分成「需要人工处理」「Agent 执行中」「等待
 
 ## 分期实施
 
-当前 Project 已具备限时执行请求、领取、状态回报、人工工作台及证据校验服务。Project PR #70、#71、#72，Marketplace PR #25、#27 和 Tester PR #102 已合并。生产于 2026-12-20 升级到 v0.0.46，进程、HTTP、数据库、Redis、migration 和静态 manifest 核验通过。工作台快速切换筛选的请求竞态正在修复并补充 Tester 回归。真实模型任务、外部签名回调、费用用量和本机真实宿主中断仍待验收。按任务管理的详细迭代顺序见[本地 Agent 协作与高效任务管理路线图](./本地Agent协作与高效任务管理路线图.md)。
+当前 Project 已具备限时执行请求、领取、状态回报、人工工作台及证据校验服务。Project PR #70、#71、#72，Marketplace PR #25、#27 和 Tester PR #102 已合并。生产于 2026-12-20 升级到 v0.0.46，进程、HTTP、数据库、Redis、migration 和静态 manifest 核验通过。本轮工作台筛选竞态修复位于 [Project PR #73](https://github.com/yeying-community/project/pull/73)，共享 Tester 的 PJ-302-006 位于 [Tester PR #106](https://github.com/yeying-community/tester/pull/106)，隔离浏览器回归通过 1/1，两个 PR 尚待社区评审。真实模型任务、外部签名回调、费用用量和本机真实宿主中断仍待验收。按任务管理的详细迭代顺序见[本地 Agent 协作与高效任务管理路线图](./本地Agent协作与高效任务管理路线图.md)。
 
 ### 阶段一 建立一份可核验的生命周期，服务端实现已完成
 
