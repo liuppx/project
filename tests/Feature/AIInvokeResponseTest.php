@@ -76,5 +76,24 @@ class AIInvokeResponseTest extends TestCase
 
         $this->assertTrue(Base::isError($result));
         $this->assertSame('AI 接口返回数据格式错误', $result['msg']);
+        $this->assertSame('invalid_response', $result['data']['failure_code']);
+        $this->assertSame('request-789', $result['data']['request_id']);
+        $this->assertStringNotContainsString('provider detail', json_encode($result['data']));
+    }
+
+    public function test_http_errors_return_status_and_bounded_metadata_without_provider_body(): void
+    {
+        $result = AIInvokeResponse::fromHttpResponse([
+            'code' => '429',
+            'headers' => ['X-Trace-Id' => 'router-trace-429'],
+            'content' => '{"error":"private provider response"}',
+        ], 'request-429');
+
+        $this->assertTrue(Base::isError($result));
+        $this->assertSame('http_error', $result['data']['failure_code']);
+        $this->assertSame(429, $result['data']['http_status']);
+        $this->assertSame('request-429', $result['data']['request_id']);
+        $this->assertSame('router-trace-429', $result['data']['response_trace_id']);
+        $this->assertStringNotContainsString('private provider response', json_encode($result['data']));
     }
 }

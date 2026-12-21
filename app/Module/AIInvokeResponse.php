@@ -31,17 +31,12 @@ class AIInvokeResponse
     {
         $responseBody = $response['content'] ?? '';
         $body = is_string($responseBody) ? Base::json2array($responseBody) : [];
-        $content = $body['choices'][0]['message']['content'] ?? null;
-        if (!is_string($content) || trim($content) === '') {
-            return Base::retError('AI 接口返回数据格式错误');
-        }
-
+        $httpStatus = self::httpStatus($response['code'] ?? null);
         $usage = self::normalizeUsage($body['usage'] ?? null);
         $usageSource = $usage !== null
             ? 'response_body'
             : (is_array($body['usage'] ?? null) ? 'unrecognized' : 'not_returned');
-        return Base::retSuccess('success', [
-            'content' => trim($content),
+        $metadata = [
             'request_id' => self::limitString($requestId, 64),
             'response_id' => self::limitString($body['id'] ?? null),
             'response_model' => self::limitString($body['model'] ?? null),
@@ -49,7 +44,33 @@ class AIInvokeResponse
             'response_trace_id' => self::responseHeader($response['headers'] ?? [], 'X-Trace-Id'),
             'response_usage' => $usage,
             'usage_source' => $usageSource,
-        ]);
+        ];
+        if ($httpStatus !== null && ($httpStatus < 200 || $httpStatus >= 300)) {
+            return Base::retError('AI 接口请求失败', $metadata + [
+                'failure_code' => 'http_error',
+                'http_status' => $httpStatus,
+            ]);
+        }
+
+        $content = $body['choices'][0]['message']['content'] ?? null;
+        if (!is_string($content) || trim($content) === '') {
+            return Base::retError('AI 接口返回数据格式错误', $metadata + [
+                'failure_code' => 'invalid_response',
+            ]);
+        }
+
+        return Base::retSuccess('success', array_merge($metadata, [
+            'content' => trim($content),
+        ]));
+    }
+
+    private static function httpStatus(mixed $value): ?int
+    {
+        if (!is_int($value) && !(is_string($value) && ctype_digit($value))) {
+            return null;
+        }
+        $status = (int) $value;
+        return $status >= 100 && $status <= 599 ? $status : null;
     }
 
     private static function normalizeUsage(mixed $usage): ?array

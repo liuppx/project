@@ -100,7 +100,7 @@ class AI
      * @param bool $resRaw 是否返回原始数据
      * @return array
      */
-    public function request($resRaw = false)
+    public function request($resRaw = false, bool $includeHttpMetadata = false)
     {
         $provider = $this->providerConfig ?: self::resolveTextProvider();
         if (!$provider) {
@@ -120,7 +120,7 @@ class AI
         $baseUrl = $provider['base_url'] ?: 'https://api.openai.com/v1';
         $url = $baseUrl . ($this->urlPath ?: '/chat/completions');
 
-        $result = Ihttp::ihttp_request($url, $this->post, $headers, $this->timeout);
+        $result = $this->sendHttpRequest($url, $this->post, $headers, $this->timeout, $includeHttpMetadata);
         if (Base::isError($result)) {
             return Base::retError("AI 接口请求失败", $result);
         }
@@ -139,6 +139,11 @@ class AI
         }
 
         return Base::retSuccess("success", $result);
+    }
+
+    protected function sendHttpRequest(string $url, mixed $post, array $headers, int $timeout, bool $includeHttpMetadata): array
+    {
+        return Ihttp::ihttp_request($url, $post, $headers, $timeout, $includeHttpMetadata);
     }
 
     /**
@@ -395,7 +400,7 @@ class AI
             $requestId = (string) Str::uuid();
             $ai->setHeaders(['X-Request-ID' => $requestId]);
 
-            $res = $ai->request(true);
+            $res = $ai->request(true, true);
             if (Base::isError($res)) {
                 return Base::retError("AI 调用失败", $res);
             }
