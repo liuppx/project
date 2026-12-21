@@ -26,7 +26,12 @@ class ProjectAutomationController extends AbstractController
         $input = Request::input('configuration');
         $generated = is_array($input)
             ? ['configuration' => $input, 'provenance' => ProjectAutomation::externalProvenance((array) Request::input('provenance', []))]
-            : ProjectAutomation::generate((string) Request::input('goal'), (string) Request::input('repository', ''));
+            : ProjectAutomation::generate(
+                (string) Request::input('goal'),
+                (string) Request::input('repository', ''),
+                createdBy: (int) $user->userid,
+                operation: 'create',
+            );
         $project = ProjectAutomation::initialize($generated['configuration'], $generated['provenance'], $user->userid);
         $project->pushMsg('update', $project->toArray());
         return Base::retSuccess('添加成功', $project);
@@ -72,7 +77,13 @@ class ProjectAutomationController extends AbstractController
         $input = Request::input('configuration');
         $generated = is_array($input)
             ? ['configuration' => $input, 'provenance' => ProjectAutomation::externalProvenance((array) Request::input('provenance', []))]
-            : ProjectAutomation::generate((string) Request::input('goal'), (string) Request::input('repository', ''));
+            : ProjectAutomation::generate(
+                (string) Request::input('goal'),
+                (string) Request::input('repository', ''),
+                createdBy: (int) $user->userid,
+                projectId: (int) $project->id,
+                operation: 'propose',
+            );
         $version = ProjectAutomation::propose($project, $generated['configuration'], $generated['provenance'], $user->userid, (int) Request::input('base_version'));
         if ($version->status === 'applied') {
             $project->fresh()->pushMsg('update', $project->fresh()->toArray());

@@ -8,6 +8,7 @@ use App\Http\Controllers\Api\TaskAutomationController;
 use App\Models\AutomationToken;
 use App\Models\Project;
 use App\Models\ProjectAgentRun;
+use App\Models\ProjectAutomationAIFailure;
 use App\Models\ProjectAutomationVersion;
 use App\Models\ProjectColumn;
 use App\Models\ProjectDeliveryEvidence;
@@ -33,6 +34,16 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
 use Tests\Support\ProjectDeliveryDatabase;
 use Tests\TestCase;
+
+class ProjectAutomationAIStub extends ProjectAutomation
+{
+    public static array $responses = [];
+
+    protected static function invokeAI(array $messages): array
+    {
+        return array_shift(self::$responses) ?? \App\Module\Base::retError('stub response missing');
+    }
+}
 
 class ProjectAutomationTest extends TestCase
 {
@@ -689,6 +700,139 @@ class ProjectAutomationTest extends TestCase
         $this->assertSame('response-model-alias', $version->provenance['response_model']);
         $this->assertSame('request-123', $version->provenance['model_calls'][0]['request_id']);
         $this->assertSame(19, $version->provenance['model_calls'][0]['response_usage']['total_tokens']);
+    }
+
+    public function test_ai_generation_failure_persists_only_bounded_audit_metadata(): void
+    {
+        $digest = hash_hmac('sha256', 'goal and repository', (string) config('app.key'));
+        $failure = ProjectAutomation::recordGenerationFailure(2, 1, 'propose', 2, $digest, [
+            'failure_stage' => 'http_response',
+            'failure_code' => 'http_error',
+            'request_id' => 'request-audit-1',
+            'model_provider' => 'openai',
+            'model' => 'configured-model',
+            'response_model' => 'router-model',
+            'response_id' => 'response-audit-1',
+            'response_trace_id' => 'trace-audit-1',
+            'http_status' => 429,
+            'response_usage' => ['prompt_tokens' => 12, 'total_tokens' => 12, 'private_cost' => 999],
+            'usage_source' => 'response_body',
+            'prompt' => 'private project goal',
+            'api_key' => 'private-api-key',
+            'raw_response' => '{"error":"provider detail"}',
+        ]);
+
+        $this->assertInstanceOf(ProjectAutomationAIFailure::class, $failure);
+        $this->assertSame('propose', $failure->operation);
+        $this->assertSame(2, (int) $failure->attempt);
+        $this->assertSame('http_response', $failure->failure_stage);
+        $this->assertSame('http_error', $failure->failure_code);
+        $this->assertSame(429, (int) $failure->http_status);
+        $this->assertSame(['prompt_tokens' => 12, 'total_tokens' => 12], $failure->response_usage);
+        $this->assertSame($digest, $failure->context_digest);
+        $this->assertArrayNotHasKey('prompt', $failure->getAttributes());
+        $this->assertArrayNotHasKey('api_key', $failure->getAttributes());
+        $this->assertArrayNotHasKey('raw_response', $failure->getAttributes());
+    }
+
+    public function test_generation_transport_failure_is_recorded_with_request_context_without_error_payload(): void
+    {
+        ProjectAutomationAIStub::$responses = [\App\Module\Base::retError('private transport detail', [
+            'failure_stage' => 'transport',
+            'failure_code' => 'request_failed',
+            'request_id' => 'request-failed-1',
+            'model' => 'configured-model',
+            'model_provider' => 'openai',
+            'error' => 'private transport detail',
+            'api_key' => 'private-api-key',
+        ])];
+
+        $this->rejected(
+            fn () => ProjectAutomationAIStub::generate('维护项目任务管理', 'yeying-community/project', 2, 1, 'propose'),
+            '项目配置生成失败',
+        );
+
+        $failure = ProjectAutomationAIFailure::firstOrFail();
+        $this->assertSame(1, ProjectAutomationAIFailure::count());
+        $this->assertSame('propose', $failure->operation);
+        $this->assertSame(1, (int) $failure->attempt);
+        $this->assertSame('request_failed', $failure->failure_code);
+        $this->assertSame('request-failed-1', $failure->request_id);
+        $this->assertSame('configured-model', $failure->model);
+        $this->assertArrayNotHasKey('error', $failure->getAttributes());
+        $this->assertArrayNotHasKey('api_key', $failure->getAttributes());
+    }
+
+    public function test_invalid_generation_responses_are_audited_for_each_retry_without_storing_generated_text(): void
+    {
+        ProjectAutomationAIStub::$responses = [];
+        for ($attempt = 1; $attempt <= 3; $attempt++) {
+            ProjectAutomationAIStub::$responses[] = \App\Module\Base::retSuccess('success', [
+                'content' => '{"name":"invalid project"}',
+                'request_id' => "request-invalid-$attempt",
+                'response_id' => "response-invalid-$attempt",
+                'model' => 'configured-model',
+                'model_provider' => 'openai',
+                'response_model' => 'response-model',
+                'response_usage' => ['total_tokens' => 20],
+                'usage_source' => 'response_body',
+            ]);
+        }
+
+        $this->rejected(
+            fn () => ProjectAutomationAIStub::generate('维护项目任务管理', 'yeying-community/project', 2, null, 'create'),
+            '项目配置校验失败',
+        );
+
+        $this->assertSame(3, ProjectAutomationAIFailure::count());
+        $failures = ProjectAutomationAIFailure::orderBy('attempt')->get();
+        foreach ($failures as $index => $failure) {
+            $this->assertSame('create', $failure->operation);
+            $this->assertSame($index + 1, (int) $failure->attempt);
+            $this->assertSame('configuration_validation', $failure->failure_stage);
+            $this->assertSame('configuration_invalid', $failure->failure_code);
+            $this->assertSame("request-invalid-" . ($index + 1), $failure->request_id);
+            $this->assertNull($failure->project_id);
+            $this->assertArrayNotHasKey('content', $failure->getAttributes());
+        }
+    }
+
+    public function test_successful_generation_keeps_success_metadata_in_provenance_without_failure_rows(): void
+    {
+        ProjectAutomationAIStub::$responses = [\App\Module\Base::retSuccess('success', [
+            'content' => json_encode($this->configuration(), JSON_UNESCAPED_UNICODE),
+            'request_id' => 'request-success-1',
+            'model' => 'configured-model',
+            'model_provider' => 'openai',
+            'response_model' => 'response-model',
+            'response_usage' => ['total_tokens' => 42],
+            'usage_source' => 'response_body',
+        ])];
+
+        $generated = ProjectAutomationAIStub::generate('维护项目任务管理', 'yeying-community/project', 2, 1, 'propose');
+
+        $this->assertSame('自动化测试', $generated['configuration']['name']);
+        $this->assertSame('request-success-1', $generated['provenance']['model_calls'][0]['request_id']);
+        $this->assertSame(0, ProjectAutomationAIFailure::count());
+    }
+
+    public function test_ai_generation_failure_defaults_to_safe_codes_and_allows_projectless_creation(): void
+    {
+        $failure = ProjectAutomation::recordGenerationFailure(
+            2,
+            null,
+            'unknown-operation',
+            7,
+            'not-a-digest',
+            ['failure_stage' => 'untrusted-stage', 'failure_code' => 'untrusted-code'],
+        );
+
+        $this->assertNull($failure->project_id);
+        $this->assertSame('create', $failure->operation);
+        $this->assertSame(3, (int) $failure->attempt);
+        $this->assertSame('transport', $failure->failure_stage);
+        $this->assertSame('request_failed', $failure->failure_code);
+        $this->assertMatchesRegularExpression('/^[a-f0-9]{64}$/', $failure->context_digest);
     }
 
     public function test_external_provenance_cannot_claim_project_ai_response_metadata(): void

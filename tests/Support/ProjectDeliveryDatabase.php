@@ -104,6 +104,7 @@ trait ProjectDeliveryDatabase
         });
         $migration->up();
         (require database_path('migrations/2026_12_17_000001_create_project_automation.php'))->up();
+        (require database_path('migrations/2026_12_21_000001_create_project_automation_ai_failures.php'))->up();
         (require database_path('migrations/2026_12_17_000002_add_claim_request_hash_to_project_agent_runs.php'))->up();
         (require database_path('migrations/2026_12_18_000001_create_project_task_delivery_gates.php'))->up();
         Schema::create('project_logs', function (Blueprint $table) {

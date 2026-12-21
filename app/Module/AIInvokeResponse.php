@@ -47,6 +47,7 @@ class AIInvokeResponse
         ];
         if ($httpStatus !== null && ($httpStatus < 200 || $httpStatus >= 300)) {
             return Base::retError('AI 接口请求失败', $metadata + [
+                'failure_stage' => 'http_response',
                 'failure_code' => 'http_error',
                 'http_status' => $httpStatus,
             ]);
@@ -55,6 +56,7 @@ class AIInvokeResponse
         $content = $body['choices'][0]['message']['content'] ?? null;
         if (!is_string($content) || trim($content) === '') {
             return Base::retError('AI 接口返回数据格式错误', $metadata + [
+                'failure_stage' => 'response_validation',
                 'failure_code' => 'invalid_response',
             ]);
         }
@@ -73,7 +75,7 @@ class AIInvokeResponse
         return $status >= 100 && $status <= 599 ? $status : null;
     }
 
-    private static function normalizeUsage(mixed $usage): ?array
+    public static function normalizeUsage(mixed $usage): ?array
     {
         if (!is_array($usage)) {
             return null;

@@ -333,16 +333,22 @@ class AI
     public static function invoke(array $messages, int $timeout = 60, bool $noCache = true): array
     {
         if (!Apps::isInstalled('ai')) {
-            return Base::retError('应用「AI Assistant」未安装');
+            return Base::retError('应用「AI Assistant」未安装', [
+                'failure_stage' => 'preflight', 'failure_code' => 'assistant_not_installed',
+            ]);
         }
 
         if (empty($messages)) {
-            return Base::retError('消息内容不能为空');
+            return Base::retError('消息内容不能为空', [
+                'failure_stage' => 'preflight', 'failure_code' => 'invalid_messages',
+            ]);
         }
 
         $provider = self::resolveTextProvider();
         if (!$provider) {
-            return Base::retError("请先配置 AI 助手");
+            return Base::retError("请先配置 AI 助手", [
+                'failure_stage' => 'preflight', 'failure_code' => 'provider_not_configured',
+            ]);
         }
 
         // 转换消息格式
@@ -369,7 +375,9 @@ class AI
         }
 
         if (empty($formattedMessages)) {
-            return Base::retError('消息内容格式错误');
+            return Base::retError('消息内容格式错误', [
+                'failure_stage' => 'preflight', 'failure_code' => 'invalid_messages',
+            ]);
         }
 
         // Model metadata is part of this response, so a cache entry must follow provider changes too.
@@ -402,12 +410,23 @@ class AI
 
             $res = $ai->request(true, true);
             if (Base::isError($res)) {
-                return Base::retError("AI 调用失败", $res);
+                return Base::retError("AI 调用失败", [
+                    'failure_stage' => 'transport',
+                    'failure_code' => 'request_failed',
+                    'request_id' => $requestId,
+                    'model' => $provider['model'],
+                    'model_provider' => $provider['vendor'],
+                    'model_source' => 'request_configuration',
+                ]);
             }
 
             $normalized = AIInvokeResponse::fromHttpResponse($res['data'] ?? [], $requestId);
             if (Base::isError($normalized)) {
-                return $normalized;
+                return Base::retError($normalized['msg'], array_merge($normalized['data'] ?? [], [
+                    'model' => $provider['model'],
+                    'model_provider' => $provider['vendor'],
+                    'model_source' => 'request_configuration',
+                ]));
             }
 
             return Base::retSuccess("success", array_merge($normalized['data'], [
