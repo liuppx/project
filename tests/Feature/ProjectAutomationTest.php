@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Exceptions\ApiException;
+use App\Http\Controllers\Api\ProjectAutomationController;
 use App\Http\Controllers\Api\ProjectController;
 use App\Http\Controllers\Api\TaskAutomationController;
 use App\Models\AutomationToken;
@@ -17,6 +18,7 @@ use App\Models\ProjectLifecycleEvent;
 use App\Models\ProjectTask;
 use App\Models\ProjectTaskDeliveryGate;
 use App\Models\ProjectTaskAutomation;
+use App\Models\ProjectUser;
 use App\Models\User;
 use App\Module\ProjectAutomation;
 use App\Module\ProjectAutomationReconciler;
@@ -27,6 +29,7 @@ use App\Module\TaskDeliveryEvidence;
 use App\Module\TaskDeliveryGate;
 use App\Services\AutomationTokenService;
 use App\Services\RequestContext;
+use App\Tasks\DeleteTmpTask;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -814,6 +817,82 @@ class ProjectAutomationTest extends TestCase
         $this->assertSame('自动化测试', $generated['configuration']['name']);
         $this->assertSame('request-success-1', $generated['provenance']['model_calls'][0]['request_id']);
         $this->assertSame(0, ProjectAutomationAIFailure::count());
+    }
+
+    public function test_ai_failure_list_is_limited_to_project_leads_or_their_own_unassigned_creation_attempts(): void
+    {
+        ProjectAutomation::recordGenerationFailure(2, 1, 'propose', 1, str_repeat('a', 64), [
+            'failure_stage' => 'http_response', 'failure_code' => 'http_error', 'request_id' => 'private-project-call',
+        ]);
+        ProjectAutomation::recordGenerationFailure(2, null, 'create', 1, str_repeat('b', 64), [
+            'failure_stage' => 'transport', 'failure_code' => 'request_failed', 'request_id' => 'own-create-call',
+        ]);
+        ProjectAutomation::recordGenerationFailure(3, null, 'create', 1, str_repeat('c', 64), [
+            'failure_stage' => 'transport', 'failure_code' => 'request_failed', 'request_id' => 'other-user-call',
+        ]);
+
+        request()->query->set('project_id', 1);
+        RequestContext::save('auth', User::fillInstance(['userid' => 2]));
+        $this->rejected(fn () => (new ProjectAutomationController)->failures(), '仅限项目负责人操作');
+
+        RequestContext::save('auth', User::fillInstance(['userid' => 1]));
+        $projectResult = (new ProjectAutomationController)->failures();
+        $this->assertSame(1, count($projectResult['data']['items']));
+        $this->assertSame('private-project-call', $projectResult['data']['items'][0]['request_id']);
+        $this->assertArrayNotHasKey('context_digest', $projectResult['data']['items'][0]);
+        $this->assertSame(90, $projectResult['data']['retention_days']);
+
+        ProjectUser::whereProjectId(1)->whereUserid(3)->update(['owner' => ProjectUser::OWNER_DEPUTY]);
+        RequestContext::save('auth', User::fillInstance(['userid' => 3]));
+        $deputyResult = (new ProjectAutomationController)->failures();
+        $this->assertSame(1, count($deputyResult['data']['items']));
+        $this->assertSame('private-project-call', $deputyResult['data']['items'][0]['request_id']);
+
+        request()->query->set('project_id', 0);
+        RequestContext::save('auth', User::fillInstance(['userid' => 2]));
+        $personalResult = (new ProjectAutomationController)->failures();
+        $this->assertSame(1, count($personalResult['data']['items']));
+        $this->assertSame('own-create-call', $personalResult['data']['items'][0]['request_id']);
+    }
+
+    public function test_ai_failure_list_uses_descending_id_cursor_without_skipping_records(): void
+    {
+        for ($index = 1; $index <= 23; $index++) {
+            ProjectAutomation::recordGenerationFailure(1, 1, 'propose', 1, str_repeat('a', 64), [
+                'failure_stage' => 'http_response', 'failure_code' => 'http_error', 'request_id' => "cursor-$index",
+            ]);
+        }
+        RequestContext::save('auth', User::fillInstance(['userid' => 1]));
+        request()->query->set('project_id', 1);
+        $firstPage = (new ProjectAutomationController)->failures();
+        $this->assertCount(20, $firstPage['data']['items']);
+        $this->assertNotNull($firstPage['data']['next_before_id']);
+
+        request()->query->set('before_id', $firstPage['data']['next_before_id']);
+        $secondPage = (new ProjectAutomationController)->failures();
+        $this->assertCount(3, $secondPage['data']['items']);
+        $this->assertNull($secondPage['data']['next_before_id']);
+        $ids = array_merge(
+            array_column($firstPage['data']['items']->all(), 'id'),
+            array_column($secondPage['data']['items']->all(), 'id'),
+        );
+        $this->assertCount(23, array_unique($ids));
+    }
+
+    public function test_ai_failure_retention_removes_records_older_than_ninety_days(): void
+    {
+        $expired = ProjectAutomation::recordGenerationFailure(1, 1, 'propose', 1, str_repeat('a', 64), []);
+        $retained = ProjectAutomation::recordGenerationFailure(1, 1, 'propose', 1, str_repeat('b', 64), []);
+        DB::table('project_automation_ai_failures')->where('id', $expired->id)->update(['created_at' => now()->subDays(91)]);
+        DB::table('project_automation_ai_failures')->where('id', $retained->id)->update(['created_at' => now()->subDays(89)]);
+
+        $task = (new \ReflectionClass(DeleteTmpTask::class))->newInstanceWithoutConstructor();
+        (new \ReflectionProperty(DeleteTmpTask::class, 'data'))->setValue($task, 'project_automation_ai_failures');
+        (new \ReflectionProperty(DeleteTmpTask::class, 'hours'))->setValue($task, 90 * 24);
+        $task->start();
+
+        $this->assertDatabaseMissing('project_automation_ai_failures', ['id' => $expired->id]);
+        $this->assertDatabaseHas('project_automation_ai_failures', ['id' => $retained->id]);
     }
 
     public function test_ai_generation_failure_defaults_to_safe_codes_and_allows_projectless_creation(): void

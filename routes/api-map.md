@@ -2,7 +2,7 @@
 
 > 此文件由 `./cmd artisan doc:api-map` 生成，勿手改。
 
-接口总数：347
+接口总数：348
 
 ## 路由规则
 
@@ -183,6 +183,7 @@ API 使用动态路由（见 `routes/web.php`），URL 段映射为控制器方�
 | api/project/integration/receive | ProjectIntegrationController::receive() | post | 接收签名的 Tester 或 Deployer 证据 |
 | api/project/integration/github | ProjectIntegrationController::github() | post | 接收 GitHub Webhook 并重新核验 PR 与 CI |
 | api/project/automation/one | ProjectAutomationController::one() | get | 获取项目配置版本与迁移依据 |
+| api/project/automation/failures | ProjectAutomationController::failures() | get | 获取受权限保护的 AI 配置生成失败记录 |
 | api/project/automation/create | ProjectAutomationController::create() | post | 根据目标自动创建项目 |
 | api/project/automation/propose | ProjectAutomationController::propose() | post | 生成项目配置变更 |
 | api/project/automation/decide | ProjectAutomationController::decide() | post | 审核项目配置变更及存量状态映射 |

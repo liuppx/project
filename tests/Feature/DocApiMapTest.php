@@ -19,6 +19,7 @@ class DocApiMapTest extends TestCase
         foreach ([
             'api/project/automation/create' => 'ProjectAutomationController::create()',
             'api/project/automation/one' => 'ProjectAutomationController::one()',
+            'api/project/automation/failures' => 'ProjectAutomationController::failures()',
             'api/project/automation/propose' => 'ProjectAutomationController::propose()',
             'api/project/automation/decide' => 'ProjectAutomationController::decide()',
             'api/project/execution/queue' => 'TaskAutomationController::queue()',

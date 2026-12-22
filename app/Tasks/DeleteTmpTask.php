@@ -136,6 +136,15 @@ class DeleteTmpTask extends AbstractTask
                         }
                     });
                 break;
+
+            case 'project_automation_ai_failures':
+                \App\Models\ProjectAutomationAIFailure::where('created_at', '<', Carbon::now()->subHours($this->hours))
+                    ->chunkById(500, function ($failures) {
+                        foreach ($failures as $failure) {
+                            $failure->delete();
+                        }
+                    });
+                break;
         }
     }
 

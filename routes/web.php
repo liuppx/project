@@ -58,6 +58,7 @@ Route::prefix('api')->middleware(['webapi'])->group(function () {
     // 项目
     Route::post('project/integration/{method}', ProjectIntegrationController::class)->where('method', 'receive|github');
     Route::get('project/automation/one', ProjectAutomationController::class)->defaults('method', 'one');
+    Route::get('project/automation/failures', ProjectAutomationController::class)->defaults('method', 'failures');
     Route::post('project/automation/{method}', ProjectAutomationController::class)->where('method', 'create|propose|decide');
     Route::get('project/execution/{method}', TaskAutomationController::class)->where('method', 'one|queue|workbench');
     Route::post('project/execution/{method}', TaskAutomationController::class)->where('method', 'plan|target|transition|request|claim|report|pause|sync');

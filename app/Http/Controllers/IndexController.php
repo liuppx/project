@@ -264,6 +264,8 @@ class IndexController extends InvokeController
         Task::deliver(new DeleteTmpTask('tmp_file', 24));
         Task::deliver(new DeleteTmpTask('user_device', 24));
         Task::deliver(new DeleteTmpTask('umeng_log', 24 * 3));
+        // Keep model generation audit records for 90 days.
+        Task::deliver(new DeleteTmpTask('project_automation_ai_failures', 24 * 90));
         // 删除机器人消息
         Task::deliver(new DeleteBotMsgTask());
         // 周期任务

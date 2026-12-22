@@ -317,6 +317,7 @@
                     <Input v-model="addData.repository" placeholder="owner/repository" :maxlength="200"/>
                 </FormItem>
                 <Alert show-icon>{{$L('自动生成分类、验收条件和稳定工作流，后续重要变化需要人工审核。')}}</Alert>
+                <ProjectAutomationFailures v-if="addShow" :project-id="0" :refresh-key="creationAuditRefresh"/>
             </Form>
             <div slot="footer" class="adaption">
                 <Button type="default" @click="addShow=false">{{$L('取消')}}</Button>
@@ -476,6 +477,7 @@ import {languageName} from "../language";
 import {AINormalizeJsonContent, PROJECT_AI_SYSTEM_PROMPT, withLanguagePreferencePrompt} from "../utils/ai";
 import Draggable from 'vuedraggable'
 import DepartmentOwnerView from "./manage/components/DepartmentOwnerView.vue";
+import ProjectAutomationFailures from "./manage/components/ProjectAutomationFailures.vue";
 
 export default {
     components: {
@@ -500,7 +502,8 @@ export default {
         ResizeLine,
         ComplaintManagement,
         Draggable,
-        DepartmentOwnerView
+        DepartmentOwnerView,
+        ProjectAutomationFailures,
     },
     directives: {longpress, TransferDom},
     provide() {
@@ -514,6 +517,7 @@ export default {
             mateName: /macintosh|mac os x/i.test(navigator.userAgent) ? '⌘' : 'Ctrl',
 
             addShow: false,
+            creationAuditRefresh: 0,
             addData: {goal: '', repository: ''},
             addRule: {
                 goal: [
@@ -1276,6 +1280,7 @@ export default {
                         this.toggleRoute('project', {projectId: data.id})
                     }).catch(({msg}) => {
                         $A.modalError(msg);
+                        this.creationAuditRefresh++;
                     }).finally(_ => {
                         this.loadIng--;
                     });

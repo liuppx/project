@@ -26,6 +26,7 @@ return new class extends Migration {
             $table->string('usage_source', 24)->nullable();
             $table->char('context_digest', 64);
             $table->timestamps();
+            $table->index('created_at', 'project_ai_failures_retention');
             $table->index('request_id', 'project_ai_failures_request');
             $table->index(['created_by', 'created_at'], 'project_ai_failures_user_time');
             $table->index(['project_id', 'created_at'], 'project_ai_failures_project_time');

@@ -70,11 +70,15 @@
             </template>
             <Button v-if="editable && activeVersion && version.status === 'applied' && version.id !== activeVersion" :loading="saving" @click="restore(version)">{{$L('以此版本生成恢复提案')}}</Button>
         </div>
+        <ProjectAutomationFailures v-if="editable" :project-id="projectId"/>
     </div>
 </template>
 
 <script>
+import ProjectAutomationFailures from './ProjectAutomationFailures.vue';
+
 export default {
+    components: {ProjectAutomationFailures},
     props: {projectId: {type: Number, required: true}, editable: {type: Boolean, default: false}},
     data() {
         return {activeVersion: 0, activeConfiguration: null, versions: [], states: [], columns: [], goal: '', repository: '', mapping: {}, columnMappings: {}, reasons: {}, loading: false, saving: false};
