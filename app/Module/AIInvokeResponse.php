@@ -36,11 +36,12 @@ class AIInvokeResponse
         $usageSource = $usage !== null
             ? 'response_body'
             : (is_array($body['usage'] ?? null) ? 'unrecognized' : 'not_returned');
+        $responseModel = self::limitString($body['model'] ?? null);
         $metadata = [
             'request_id' => self::limitString($requestId, 64),
             'response_id' => self::limitString($body['id'] ?? null),
-            'response_model' => self::limitString($body['model'] ?? null),
-            'response_model_source' => !empty($body['model']) ? 'response_body' : null,
+            'response_model' => $responseModel,
+            'response_model_source' => $responseModel !== null ? 'response_body' : null,
             'response_trace_id' => self::responseHeader($response['headers'] ?? [], 'X-Trace-Id'),
             'response_usage' => $usage,
             'usage_source' => $usageSource,
@@ -109,13 +110,27 @@ class AIInvokeResponse
 
     private static function tokenCount(mixed $value): ?int
     {
-        if (!is_int($value) && !is_float($value) && !(is_string($value) && is_numeric($value))) {
+        if (is_int($value)) {
+            return $value >= 0 ? $value : null;
+        }
+        if (!is_float($value) && !(is_string($value) && is_numeric($value))) {
             return null;
         }
-        if (!is_numeric($value) || (float) $value < 0 || floor((float) $value) !== (float) $value || (float) $value > PHP_INT_MAX) {
+        if (is_string($value) && preg_match('/^\+?[0-9]+$/D', trim($value))) {
+            // Compare decimal strings before casting so large counts cannot saturate PHP_INT_MAX.
+            $digits = ltrim(trim($value), '+0');
+            $maximum = (string) PHP_INT_MAX;
+            if (strlen($digits) > strlen($maximum) || (strlen($digits) === strlen($maximum) && strcmp($digits, $maximum) > 0)) {
+                return null;
+            }
+            return $digits === '' ? 0 : (int) $digits;
+        }
+        $number = (float) $value;
+        // The floating-point representation of PHP_INT_MAX rounds up on 64-bit platforms.
+        if (!is_finite($number) || $number < 0 || floor($number) !== $number || $number >= (float) PHP_INT_MAX) {
             return null;
         }
-        return (int) $value;
+        return (int) $number;
     }
 
     private static function responseHeader(mixed $headers, string $name): ?string

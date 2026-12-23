@@ -96,4 +96,49 @@ class AIInvokeResponseTest extends TestCase
         $this->assertSame('router-trace-429', $result['data']['response_trace_id']);
         $this->assertStringNotContainsString('private provider response', json_encode($result['data']));
     }
+
+    public function test_model_source_follows_the_normalized_response_model(): void
+    {
+        foreach ([null, '', '   ', ['unexpected' => 'value'], 7, '  model-alias  ', '0'] as $model) {
+            $result = AIInvokeResponse::fromHttpResponse([
+                'content' => json_encode([
+                    'model' => $model,
+                    'choices' => [['message' => ['content' => 'ok']]],
+                ]),
+            ], 'request-model');
+            $expected = is_string($model) && trim($model) !== '' ? trim($model) : null;
+
+            $this->assertSame($expected, $result['data']['response_model']);
+            $this->assertSame($expected !== null ? 'response_body' : null, $result['data']['response_model_source']);
+        }
+    }
+
+    public function test_usage_counts_remain_exact_nonnegative_integers_at_the_platform_limit(): void
+    {
+        $maximum = (string) PHP_INT_MAX;
+        foreach ([PHP_INT_MAX, $maximum, '000' . $maximum, '+' . $maximum] as $value) {
+            $this->assertSame(['total_tokens' => PHP_INT_MAX], AIInvokeResponse::normalizeUsage(['total_tokens' => $value]));
+        }
+        foreach ([(float) PHP_INT_MAX, sprintf('%.0f', (float) PHP_INT_MAX), $maximum . '0', INF, NAN, -1, 1.5] as $value) {
+            $this->assertNull(AIInvokeResponse::normalizeUsage(['total_tokens' => $value]));
+        }
+        foreach ([0, '0', '000', '-0', 0.0] as $value) {
+            $this->assertSame(['total_tokens' => 0], AIInvokeResponse::normalizeUsage(['total_tokens' => $value]));
+        }
+        foreach ([12.0, '12.0', '1.2e1'] as $value) {
+            $this->assertSame(['total_tokens' => 12], AIInvokeResponse::normalizeUsage(['total_tokens' => $value]));
+        }
+        $this->assertSame(['input_tokens_details' => ['text_tokens' => 0]], AIInvokeResponse::normalizeUsage([
+            'input_tokens_details' => ['cached_tokens' => $maximum . '0', 'text_tokens' => 0],
+        ]));
+
+        $result = AIInvokeResponse::fromHttpResponse([
+            'content' => json_encode([
+                'choices' => [['message' => ['content' => 'ok']]],
+                'usage' => ['total_tokens' => (float) PHP_INT_MAX],
+            ]),
+        ], 'request-usage-limit');
+        $this->assertNull($result['data']['response_usage']);
+        $this->assertSame('unrecognized', $result['data']['usage_source']);
+    }
 }
