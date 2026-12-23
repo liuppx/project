@@ -20,7 +20,7 @@ Project 负责项目、任务、文件协作、成员权限和交付审核。本
 | [architecture/](./architecture/README.md) | 核心概念、当前系统边界、数据结构与自动化实现 |
 | [business/](./business/README.md) | 项目协作、任务交付与文件等业务行为 |
 | [identity/](./identity/README.md) | 登录、身份认证及访问授权的阅读入口 |
-| [integrations/](./integrations/README.md) | Agent Runtime、GitHub、Tester、Deployer 和 PlantUML 的连接关系 |
+| [integrations/](./integrations/README.md) | Agent Runtime、AI 助手、GitHub、Tester、Deployer 和 PlantUML 的连接关系 |
 | [openapi/](./openapi/README.md) | HTTP API 的查找方式、公共约定和已有契约入口，目前没有覆盖全部接口的 OpenAPI 文件 |
 | [operations/](./operations/README.md) | 运行配置、部署、升级、恢复、存储迁移与工程脚本 |
 | [protocols/](./protocols/README.md) | 访问令牌、运行时、存储、执行与证据的版本化协议 |
@@ -54,7 +54,7 @@ Project 负责项目、任务、文件协作、成员权限和交付审核。本
 - **实验性**用于明确标注适用条件和限制的试验内容。
 - **已废弃**标注替代来源，**历史文档**保存在 `archive/`，供追溯背景。
 
-当前生产发布目录为 v0.0.46，服务和 Web 静态版本均对应 Project PR #72 合并提交 `26dec74`。进程、HTTP、MySQL、Redis、migration 和 267 个 manifest 静态资源核验通过，最近 3 小时未检出 ERROR/CRITICAL。生产基础升级检查不覆盖真实模型会话、外部签名回调和 Agent 本机宿主中断。详细结果见[验证记录](./development/项目自动化验证记录.md)。
+2026-12-23 最新只读核验显示，生产服务和 Web 静态版本均为 v0.0.49，对应 Project PR #75 合并提交 `4d45fb0`。服务运行中，新失败审计 migration 已执行，manifest 引用的 269 个 Web 静态资源均存在。最新数据库转储文件通过 gzip 完整性检查，尚未做恢复演练。AI Assistant 插件未安装，实际 storage 路径仍需单独评估。完整范围与限制见[生产升级后核验](./development/项目自动化验证记录.md#2026-12-23-project-v0049-生产升级后只读核验)，升级步骤见[自动化升级手册](./operations/deployment/项目自动化升级手册.md)。
 
 ## 维护方式
 

@@ -3,6 +3,7 @@
 本目录说明 Project 与相邻系统的连接、配置及责任。交换字段和版本语义以[协议目录](../protocols/README.md)为准，生产发布与恢复步骤见[运维](../operations/README.md)。
 
 - [Agent Runtime 兼容入口](./agent-runtime/README.md)说明现有应用安装代理、内部服务地址与凭据。
+- [AI 助手接入](./AI助手接入.md)说明插件镜像来源、两条模型调用路径、兼容性与分阶段启用。
 - [交付系统接入](./交付系统接入.md)说明 GitHub、Tester、Deployer 和任务 Runtime 的接入顺序与联调边界。
 - [PlantUML](./plantuml/README.md)说明图表服务、同源反代与配置。
 
