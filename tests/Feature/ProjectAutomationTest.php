@@ -750,10 +750,32 @@ class ProjectAutomationTest extends TestCase
             'api_key' => 'private-api-key',
         ])];
 
-        $this->rejected(
-            fn () => ProjectAutomationAIStub::generate('维护项目任务管理', 'yeying-community/project', 2, 1, 'propose'),
-            '项目配置生成失败',
-        );
+        try {
+            ProjectAutomationAIStub::generate('维护项目任务管理', 'yeying-community/project', 2, 1, 'propose');
+            $this->fail('The request should have been rejected');
+        } catch (ApiException $exception) {
+            $this->assertStringContainsString('项目配置生成失败', $exception->getMessage());
+            $this->assertSame([
+                [
+                    'id' => 1,
+                    'attempt' => 1,
+                    'failure_stage' => 'transport',
+                    'failure_code' => 'request_failed',
+                    'request_id' => 'request-failed-1',
+                    'model_provider' => 'openai',
+                    'model' => 'configured-model',
+                    'http_status' => null,
+                ],
+            ], $exception->getData()['failure_diagnostics'] ?? null);
+            $this->assertArrayNotHasKey('error', $exception->getData());
+            $this->assertArrayNotHasKey('api_key', $exception->getData());
+            $response = $this->app->make(\Illuminate\Contracts\Debug\ExceptionHandler::class)
+                ->render(request(), $exception);
+            $body = json_decode($response->getContent(), true);
+            $this->assertSame(200, $response->getStatusCode());
+            $this->assertSame(0, $body['ret']);
+            $this->assertSame($exception->getData(), $body['data']);
+        }
 
         $failure = ProjectAutomationAIFailure::firstOrFail();
         $this->assertSame(1, ProjectAutomationAIFailure::count());
@@ -782,10 +804,23 @@ class ProjectAutomationTest extends TestCase
             ]);
         }
 
-        $this->rejected(
-            fn () => ProjectAutomationAIStub::generate('维护项目任务管理', 'yeying-community/project', 2, null, 'create'),
-            '项目配置校验失败',
-        );
+        try {
+            ProjectAutomationAIStub::generate('维护项目任务管理', 'yeying-community/project', 2, null, 'create');
+            $this->fail('The request should have been rejected');
+        } catch (ApiException $exception) {
+            $this->assertStringContainsString('项目配置校验失败', $exception->getMessage());
+            $this->assertCount(3, $exception->getData()['failure_diagnostics'] ?? []);
+            foreach ($exception->getData()['failure_diagnostics'] as $index => $diagnostic) {
+                $failure = ProjectAutomationAIFailure::whereRequestId('request-invalid-' . ($index + 1))->firstOrFail();
+                $this->assertSame((int) $failure->id, $diagnostic['id']);
+                $this->assertSame($index + 1, $diagnostic['attempt']);
+                $this->assertSame('configuration_validation', $diagnostic['failure_stage']);
+                $this->assertSame('configuration_invalid', $diagnostic['failure_code']);
+                $this->assertSame('request-invalid-' . ($index + 1), $diagnostic['request_id']);
+            }
+            $this->assertArrayNotHasKey('reason', $exception->getData()['failure_diagnostics'][0]);
+            $this->assertArrayNotHasKey('response_usage', $exception->getData()['failure_diagnostics'][0]);
+        }
 
         $this->assertSame(3, ProjectAutomationAIFailure::count());
         $failures = ProjectAutomationAIFailure::orderBy('attempt')->get();
@@ -817,6 +852,120 @@ class ProjectAutomationTest extends TestCase
         $this->assertSame('自动化测试', $generated['configuration']['name']);
         $this->assertSame('request-success-1', $generated['provenance']['model_calls'][0]['request_id']);
         $this->assertSame(0, ProjectAutomationAIFailure::count());
+    }
+
+    public function test_preflight_generation_failure_returns_an_audit_id_without_requiring_a_request_id(): void
+    {
+        ProjectAutomationAIStub::$responses = [\App\Module\Base::retError('private preflight detail', [
+            'failure_stage' => 'preflight',
+            'failure_code' => 'provider_not_configured',
+            'prompt' => 'private user goal',
+        ])];
+
+        try {
+            ProjectAutomationAIStub::generate('维护项目任务管理', createdBy: 2);
+            $this->fail('The request should have been rejected');
+        } catch (ApiException $exception) {
+            $diagnostics = $exception->getData()['failure_diagnostics'] ?? [];
+            $this->assertCount(1, $diagnostics);
+            $failure = ProjectAutomationAIFailure::firstOrFail();
+            $this->assertSame((int) $failure->id, $diagnostics[0]['id']);
+            $this->assertSame('preflight', $diagnostics[0]['failure_stage']);
+            $this->assertSame('provider_not_configured', $diagnostics[0]['failure_code']);
+            $this->assertNull($diagnostics[0]['request_id']);
+            $this->assertNull($diagnostics[0]['model']);
+            $this->assertNull($diagnostics[0]['model_provider']);
+            $this->assertArrayNotHasKey('prompt', $diagnostics[0]);
+            $this->assertArrayNotHasKey('context_digest', $diagnostics[0]);
+            request()->query->set('project_id', 0);
+            RequestContext::save('auth', User::fillInstance(['userid' => 2]));
+            $result = (new ProjectAutomationController)->failures();
+            $this->assertSame($diagnostics[0]['id'], $result['data']['items'][0]['id']);
+        }
+    }
+
+    public function test_transport_failure_after_invalid_configuration_returns_all_current_attempts_only(): void
+    {
+        $previous = ProjectAutomation::recordGenerationFailure(2, null, 'create', 1, str_repeat('a', 64), [
+            'request_id' => 'previous-call',
+        ]);
+        ProjectAutomationAIStub::$responses = [
+            \App\Module\Base::retSuccess('success', [
+                'content' => 'invalid JSON', 'request_id' => 'current-invalid',
+            ]),
+            \App\Module\Base::retError('private HTTP error', [
+                'failure_stage' => 'http_response', 'failure_code' => 'http_error',
+                'request_id' => 'current-http-error', 'http_status' => 429,
+            ]),
+        ];
+
+        try {
+            ProjectAutomationAIStub::generate('维护项目任务管理', createdBy: 2);
+            $this->fail('The request should have been rejected');
+        } catch (ApiException $exception) {
+            $diagnostics = $exception->getData()['failure_diagnostics'] ?? [];
+            $this->assertCount(2, $diagnostics);
+            $this->assertSame([1, 2], array_column($diagnostics, 'attempt'));
+            $this->assertSame(['current-invalid', 'current-http-error'], array_column($diagnostics, 'request_id'));
+            $this->assertSame('configuration_validation', $diagnostics[0]['failure_stage']);
+            $this->assertSame('http_response', $diagnostics[1]['failure_stage']);
+            $this->assertSame(429, $diagnostics[1]['http_status']);
+            $this->assertNotContains((int) $previous->id, array_column($diagnostics, 'id'));
+            $this->assertCount(0, ProjectAutomationAIStub::$responses);
+        }
+        $this->assertSame(3, ProjectAutomationAIFailure::count());
+    }
+
+    public function test_generation_failure_diagnostics_reuse_normalized_persisted_metadata(): void
+    {
+        ProjectAutomationAIStub::$responses = [\App\Module\Base::retError('private detail', [
+            'failure_stage' => 'untrusted-stage', 'failure_code' => 'untrusted-code',
+            'request_id' => str_repeat('r', 90), 'model_provider' => str_repeat('p', 50),
+            'model' => str_repeat('m', 250), 'http_status' => '429',
+            'response_usage' => ['total_tokens' => 42], 'response_id' => 'private-response-id',
+            'response_trace_id' => 'private-response-trace', 'api_key' => 'private-api-key',
+        ])];
+
+        try {
+            ProjectAutomationAIStub::generate('维护项目任务管理', createdBy: 2);
+            $this->fail('The request should have been rejected');
+        } catch (ApiException $exception) {
+            $failure = ProjectAutomationAIFailure::firstOrFail();
+            $this->assertSame([
+                'id' => (int) $failure->id,
+                'attempt' => 1,
+                'failure_stage' => 'transport',
+                'failure_code' => 'request_failed',
+                'request_id' => str_repeat('r', 64),
+                'model_provider' => str_repeat('p', 32),
+                'model' => str_repeat('m', 191),
+                'http_status' => null,
+            ], $exception->getData()['failure_diagnostics'][0] ?? null);
+            $this->assertSame(['failure_diagnostics'], array_keys($exception->getData()));
+        }
+    }
+
+    public function test_successful_retry_keeps_earlier_failure_in_audit_without_changing_success_response(): void
+    {
+        ProjectAutomationAIStub::$responses = [
+            \App\Module\Base::retSuccess('success', [
+                'content' => 'invalid JSON', 'request_id' => 'failed-before-success',
+            ]),
+            \App\Module\Base::retSuccess('success', [
+                'content' => json_encode($this->configuration(), JSON_UNESCAPED_UNICODE),
+                'request_id' => 'success-after-retry',
+            ]),
+        ];
+
+        $generated = ProjectAutomationAIStub::generate('维护项目任务管理', createdBy: 2);
+
+        $this->assertSame(['configuration', 'provenance'], array_keys($generated));
+        $this->assertSame(2, $generated['provenance']['attempts']);
+        $this->assertSame(['failed-before-success', 'success-after-retry'],
+            array_column($generated['provenance']['model_calls'], 'request_id'));
+        $this->assertSame(1, ProjectAutomationAIFailure::count());
+        $this->assertSame('failed-before-success', ProjectAutomationAIFailure::firstOrFail()->request_id);
+        $this->assertCount(0, ProjectAutomationAIStub::$responses);
     }
 
     public function test_ai_failure_list_is_limited_to_project_leads_or_their_own_unassigned_creation_attempts(): void

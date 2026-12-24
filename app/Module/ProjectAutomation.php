@@ -60,10 +60,11 @@ class ProjectAutomation
         ];
         $lastError = '';
         $modelCalls = [];
+        $failureDiagnostics = [];
         for ($attempt = 0; $attempt < 3; $attempt++) {
             $result = static::invokeAI($messages);
             if (Base::isError($result)) {
-                self::recordGenerationFailure(
+                $failure = self::recordGenerationFailure(
                     $createdBy,
                     $projectId,
                     $operation,
@@ -71,7 +72,10 @@ class ProjectAutomation
                     $contextDigest,
                     is_array($result['data'] ?? null) ? $result['data'] : [],
                 );
-                throw new ApiException('项目配置生成失败，请检查 AI 服务后重试');
+                $failureDiagnostics[] = self::generationFailureDiagnostic($failure);
+                throw new ApiException('项目配置生成失败，请检查 AI 服务后重试', [
+                    'failure_diagnostics' => $failureDiagnostics,
+                ]);
             }
             $call = array_intersect_key($result['data'], array_flip([
                 'request_id', 'response_id', 'response_trace_id', 'model', 'model_provider', 'model_source',
@@ -103,7 +107,7 @@ class ProjectAutomation
                 ]];
             } catch (ApiException $error) {
                 $lastError = $error->getMessage();
-                self::recordGenerationFailure(
+                $failure = self::recordGenerationFailure(
                     $createdBy,
                     $projectId,
                     $operation,
@@ -113,11 +117,15 @@ class ProjectAutomation
                     'configuration_validation',
                     'configuration_invalid',
                 );
+                $failureDiagnostics[] = self::generationFailureDiagnostic($failure);
                 $messages[] = ['assistant', mb_substr($content, 0, 15000)];
                 $messages[] = ['user', '校验未通过，请修正 JSON。' . $lastError];
             }
         }
-        throw new ApiException('项目配置校验失败，请补充目标后重试', ['reason' => $lastError]);
+        throw new ApiException('项目配置校验失败，请补充目标后重试', [
+            'reason' => $lastError,
+            'failure_diagnostics' => $failureDiagnostics,
+        ]);
     }
 
     public static function recordGenerationFailure(
@@ -184,6 +192,21 @@ class ProjectAutomation
             return null;
         }
         return mb_substr(trim($value), 0, $maxLength);
+    }
+
+    /** @return array{id: int, attempt: int, failure_stage: string, failure_code: string, request_id: ?string, model_provider: ?string, model: ?string, http_status: ?int} */
+    private static function generationFailureDiagnostic(ProjectAutomationAIFailure $failure): array
+    {
+        return [
+            'id' => (int) $failure->id,
+            'attempt' => (int) $failure->attempt,
+            'failure_stage' => (string) $failure->failure_stage,
+            'failure_code' => (string) $failure->failure_code,
+            'request_id' => $failure->request_id,
+            'model_provider' => $failure->model_provider,
+            'model' => $failure->model,
+            'http_status' => $failure->http_status ? (int) $failure->http_status : null,
+        ];
     }
 
     protected static function invokeAI(array $messages): array
