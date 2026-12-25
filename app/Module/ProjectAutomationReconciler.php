@@ -29,8 +29,7 @@ class ProjectAutomationReconciler
 
     public static function sweep(int $limit = 20): array
     {
-        ProjectAgentRun::whereIn('status', ['queued', 'running', 'waiting'])->where('expires_at', '<=', now())
-            ->update(['status' => 'expired', 'secret_hash' => null]);
+        TaskExecutionBudget::expireRuns();
         $ids = DB::table('project_evidence_syncs')->where('attempts', '<', 6)->where('next_at', '<=', now())
             ->where(fn ($query) => $query->whereNull('lease_until')->orWhere('lease_until', '<=', now()))
             ->orderBy('next_at')->limit(max(1, min(100, $limit)))->pluck('task_id');

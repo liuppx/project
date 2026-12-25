@@ -158,6 +158,7 @@ class ProjectAutomationTest extends TestCase
             Request::create('/api/project/execution/one', 'GET', ['task_id' => 1]),
             Request::create('/api/project/execution/claim', 'POST', ['task_id' => 1]),
             Request::create('/api/project/execution/report', 'POST', ['task_id' => 1]),
+            Request::create('/api/project/execution/observe', 'POST', ['task_id' => 1]),
         ] as $request) {
             AutomationTokenService::authorizeStandardRequest($token, $request);
         }

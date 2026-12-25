@@ -20,11 +20,12 @@ class TaskAgentExecution
             if ($record->paused || $task->complete_at || $task->archived_at) {
                 throw new ApiException('任务当前无法启动 Agent 执行');
             }
-            ProjectAgentRun::whereTaskId($task->id)->where('expires_at', '<=', now())->whereIn('status', ['queued', 'running', 'waiting'])
-                ->update(['status' => 'expired', 'secret_hash' => null]);
+            TaskExecutionBudget::expireRuns((int) $task->id);
             if ($existing = ProjectAgentRun::whereTaskId($task->id)->whereIn('status', ['queued', 'running', 'waiting'])->first()) {
                 return $existing;
             }
+            $budget = TaskExecutionBudget::summary($task, $record);
+            TaskExecutionBudget::assertAvailable($budget);
             $attempts = ProjectAgentRun::whereTaskId($task->id)->where('task_revision', $record->revision)->whereIn('status', ['failed', 'expired'])->count();
             if ($attempts >= 3) {
                 TaskAutomation::requireHuman();
@@ -42,8 +43,9 @@ class TaskAgentExecution
                 'task_id' => $task->id, 'project_id' => $task->project_id, 'task_revision' => $record->revision,
                 'requested_by' => User::userid(), 'status' => 'queued',
                 'capabilities' => ['repository' => $record->repository, 'actions' => ['analyze', 'implement', 'test', 'pull_request'],
-                    'production' => false, 'max_attempts' => 3, 'attempt' => $attempts + 1, 'acceptance' => $record->policy['acceptance']],
-                'expires_at' => now()->addSeconds(max(60, min(3600, (int) config('dootask.project_automation.run_ttl', 1800)))),
+                    'production' => false, 'max_attempts' => 3, 'attempt' => $attempts + 1, 'acceptance' => $record->policy['acceptance'],
+                    'budget' => TaskExecutionBudget::snapshot($budget)],
+                'expires_at' => now()->addSeconds(max(60, min(3600, (int) config('dootask.project_automation.run_ttl', 1800))))->startOfSecond(),
             ]);
             $run->save();
             $record->waiting_reason = null;
@@ -54,15 +56,15 @@ class TaskAgentExecution
         });
     }
 
-    public static function claim(ProjectTask $task, int $runId, AutomationToken $token, array $identity, string $claimId): array
+    public static function claim(ProjectTask $task, int $runId, AutomationToken $token, array $identity, string $claimId, array $control = []): array
     {
-        return AbstractModel::transaction(function () use ($task, $runId, $token, $identity, $claimId) {
+        return AbstractModel::transaction(function () use ($task, $runId, $token, $identity, $claimId, $control) {
             $task = ProjectTask::whereId($task->id)->lockForUpdate()->firstOrFail();
             $run = ProjectAgentRun::whereTaskId($task->id)->lockForUpdate()->findOrFail($runId);
             $record = TaskAutomation::current($task, (int) $run->task_revision);
             $claimId = trim($claimId) === '' ? bin2hex(random_bytes(16)) : ProjectAutomationSchema::text($claimId, 1, 100);
             $claimHash = hash('sha256', $claimId);
-            if (!$token->allowsProject((int) $task->project_id) || $run->expires_at->isPast()
+            if (!$token->allowsProject((int) $task->project_id) || $run->expires_at->lte(now())
                 || $record->paused || $task->complete_at || $task->archived_at) {
                 throw new ApiException('执行请求已领取、已失效或未获授权');
             }
@@ -73,12 +75,15 @@ class TaskAgentExecution
                 if (!$run->secret_hash || !hash_equals($run->secret_hash, hash('sha256', $secret))) {
                     throw new ApiException('执行密钥无法恢复，请等待运行过期后重试');
                 }
-                return ['run' => $run, 'run_secret' => $secret];
+                return self::claimResponse($run, $token, $claimId, $secret);
             }
 
             if ($run->status !== 'queued') {
                 throw new ApiException('执行请求已领取、已失效或未获授权');
             }
+            $budget = TaskExecutionBudget::summary($task, $record);
+            TaskExecutionBudget::assertAvailable($budget, true);
+            $control = TaskExecutionBudget::controls($control, $budget);
             $identity = array_intersect_key($identity, array_flip(['client', 'model', 'session_id', 'archive_url', 'model_missing_reason']));
             $identity['client'] = ProjectAutomationSchema::text($identity['client'] ?? '', 1, 80);
             foreach (['model', 'session_id', 'archive_url', 'model_missing_reason'] as $field) {
@@ -99,6 +104,19 @@ class TaskAgentExecution
             $run->identity = $identity;
             $run->secret_hash = hash('sha256', $secret);
             $run->claim_request_hash = $claimHash;
+            $run->observation_secret_hash = hash('sha256', self::observationSecret($run, $token, $claimId));
+            $run->started_at = now()->startOfSecond();
+            $deadlineSource = 'run_ttl';
+            if ($budget['remaining']['runtime_seconds'] !== null) {
+                $budgetDeadline = $run->started_at->copy()->addSeconds($budget['remaining']['runtime_seconds']);
+                if ($budgetDeadline->lte($run->expires_at)) {
+                    $run->expires_at = $budgetDeadline;
+                    $deadlineSource = 'task_runtime';
+                }
+            }
+            $run->capabilities = array_replace($run->capabilities, [
+                'budget' => TaskExecutionBudget::snapshot($budget) + ['deadline_source' => $deadlineSource], 'client_control' => $control,
+            ]);
             $run->status = 'running';
             $run->save();
             $target = ProjectFlowItem::whereProjectId($task->project_id)->where('workflow_key', 'running')->firstOrFail();
@@ -106,8 +124,24 @@ class TaskAgentExecution
                 $task->updateTask(['flow_item_id' => $target->id]);
             }
             TaskAutomation::event($task, 'run.claimed', ['run_id' => $run->id, 'identity' => $identity]);
-            return ['run' => $run, 'run_secret' => $secret];
+            return self::claimResponse($run, $token, $claimId, $secret);
         });
+    }
+
+    private static function observationSecret(ProjectAgentRun $run, AutomationToken $token, string $claimId): string
+    {
+        return hash_hmac('sha256', implode("\n", ['project-agent-observation', $run->id, $token->id, $claimId]), (string) config('app.key'));
+    }
+
+    private static function claimResponse(ProjectAgentRun $run, AutomationToken $token, string $claimId, string $secret): array
+    {
+        $result = ['run' => $run, 'run_secret' => $secret, 'server_time' => now()->toISOString()];
+        $observationSecret = self::observationSecret($run, $token, $claimId);
+        if ($run->observation_secret_hash && hash_equals($run->observation_secret_hash, hash('sha256', $observationSecret))) {
+            $result['observation_secret'] = $observationSecret;
+            $result['observation_expires_at'] = $run->expires_at->copy()->addDays(7)->toIso8601String();
+        }
+        return $result;
     }
 
     private static function claimSecret(ProjectAgentRun $run, AutomationToken $token, string $claimId): string
@@ -125,7 +159,7 @@ class TaskAgentExecution
             $task = ProjectTask::whereId($task->id)->lockForUpdate()->firstOrFail();
             $run = ProjectAgentRun::whereTaskId($task->id)->lockForUpdate()->findOrFail($runId);
             if ((int) $run->token_id !== (int) $token->id || !$run->secret_hash
-                || !hash_equals($run->secret_hash, hash('sha256', $secret)) || $run->expires_at->isPast()) {
+                || !hash_equals($run->secret_hash, hash('sha256', $secret)) || $run->expires_at->lte(now())) {
                 throw new ApiException('执行身份已失效或未获授权');
             }
             $payload = ['run_id' => $runId, 'status' => $status, 'summary' => ProjectAutomationSchema::text($summary, 1, 4000)];
@@ -137,9 +171,16 @@ class TaskAgentExecution
                 || $record->paused || $task->complete_at || $task->archived_at) {
                 throw new ApiException('执行状态已结束或任务已暂停');
             }
+            if ($run->process_exit_reported_at && !in_array($status, ['succeeded', 'failed'], true)) {
+                throw new ApiException('本机执行已结束，请回报终态');
+            }
             $run->status = $status;
             $run->summary = $summary;
-            $run->save();
+            if (in_array($status, ['succeeded', 'failed'], true)) {
+                TaskExecutionBudget::finish($run);
+            } else {
+                $run->save();
+            }
             if (in_array($status, ['failed', 'waiting'], true)) {
                 $record->waiting_reason = $summary;
                 $record->next_review_at = now()->addHour();

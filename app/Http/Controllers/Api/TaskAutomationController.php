@@ -16,6 +16,8 @@ use App\Module\ProjectAutomation;
 use App\Module\TaskAgentExecution;
 use App\Module\TaskAutomation;
 use App\Module\TaskDeliveryEvidence;
+use App\Module\TaskExecutionBudget;
+use App\Module\TaskExecutionObservation;
 use Illuminate\Support\Facades\Request;
 use Illuminate\Support\Facades\DB;
 
@@ -29,6 +31,8 @@ class TaskAutomationController extends AbstractController
         $record = ProjectTaskAutomation::whereTaskId($task->id)->first();
         return Base::retSuccess('success', [
             'automation' => $record,
+            'server_time' => now()->toISOString(),
+            'budget' => $record ? TaskExecutionBudget::summary($task, $record) : null,
             'runs' => ProjectAgentRun::whereTaskId($task->id)->orderByDesc('id')->limit(20)->get(),
             'evidence' => ProjectDeliveryEvidence::whereTaskId($task->id)->orderByDesc('id')->limit(30)->get(),
             'events' => ProjectLifecycleEvent::whereTaskId($task->id)->orderByDesc('id')->limit(50)->get(),
@@ -90,8 +94,30 @@ class TaskAutomationController extends AbstractController
         if (!$token instanceof AutomationToken) {
             throw new ApiException('领取执行任务需要使用项目范围的访问令牌');
         }
+        $control = Request::input('control', []);
+        if (!is_array($control)) {
+            throw new ApiException('执行客户端控制能力格式无效');
+        }
         return Base::retSuccess('保存成功', TaskAgentExecution::claim($task, (int) Request::input('run_id'), $token,
-            (array) Request::input('identity', []), (string) Request::input('claim_id')));
+            (array) Request::input('identity', []), (string) Request::input('claim_id'), $control));
+    }
+
+    /** @api {post} api/project/execution/observe 回传有限用量与本机停止观察 */
+    public function observe()
+    {
+        $user = User::auth();
+        $task = ProjectTask::userTask((int) Request::input('task_id'), null);
+        $token = request()->attributes->get('automation_token');
+        if (!$token instanceof AutomationToken
+            || ($task->useridInTheProject($user->userid) !== 2 && $task->useridInTheTask($user->userid) !== 2)) {
+            throw new ApiException('回传执行观察需要使用原领取令牌及任务操作权限');
+        }
+        $observation = Request::input('observation');
+        if (!is_array($observation)) {
+            throw new ApiException('执行观察数据格式无效');
+        }
+        return Base::retSuccess('保存成功', TaskExecutionObservation::record($task, (int) Request::input('run_id'), $token,
+            (string) Request::header('X-YY-Observation-Secret'), $observation));
     }
 
     /** @api {post} api/project/execution/report 回传执行状态与摘要 */

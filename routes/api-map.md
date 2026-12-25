@@ -2,7 +2,7 @@
 
 > 此文件由 `./cmd artisan doc:api-map` 生成，勿手改。
 
-接口总数：348
+接口总数：349
 
 ## 路由规则
 
@@ -195,6 +195,7 @@ API 使用动态路由（见 `routes/web.php`），URL 段映射为控制器方�
 | api/project/execution/transition | TaskAutomationController::transition() | post | 按任务版本与证据推进工作状态 |
 | api/project/execution/request | TaskAutomationController::request() | post | 建立受限 Agent 执行请求 |
 | api/project/execution/claim | TaskAutomationController::claim() | post | 使用执行身份领取任务 |
+| api/project/execution/observe | TaskAutomationController::observe() | post | 回传有限用量与本机停止观察 |
 | api/project/execution/report | TaskAutomationController::report() | post | 回传执行状态与摘要 |
 | api/project/execution/pause | TaskAutomationController::pause() | post | 暂停或恢复任务自动化 |
 | api/project/execution/sync | TaskAutomationController::sync() | post | 从 GitHub 重新核验交付证据 |

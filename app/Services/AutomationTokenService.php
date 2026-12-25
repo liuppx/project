@@ -267,7 +267,7 @@ class AutomationTokenService
         }
 
         return $method === 'POST' && in_array($resource, [
-            'project/execution/claim', 'project/execution/report',
+            'project/execution/claim', 'project/execution/report', 'project/execution/observe',
         ], true);
     }
 

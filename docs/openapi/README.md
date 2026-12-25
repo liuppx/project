@@ -12,7 +12,7 @@
 
 ## 认证和响应
 
-- 网页调用使用 Project 登录 Token，机器访问使用[访问令牌协议](../protocols/访问令牌协议-v1.md)中的 AK/SK 签名。服务端继续校验用户、项目成员、scope、任务可见性和操作约束。`agent_execution` 是受限令牌范围，只允许任务上下文和执行记录读取、运行领取和状态回报。
+- 网页调用使用 Project 登录 Token，机器访问使用[访问令牌协议](../protocols/访问令牌协议-v1.md)中的 AK/SK 签名。服务端继续校验用户、项目成员、scope、任务可见性和操作约束。`agent_execution` 是受限令牌范围，只允许任务上下文和执行记录读取、运行领取、状态回报与有限观察。
 - Agent 领取和回报遵循[执行协议](../protocols/项目自动化执行协议-v1.md)，运行密钥还需要与当前任务、令牌、修订号和期限匹配。
 - Tester、Deployer 与 GitHub Webhook 由[集成控制器](../../app/Http/Controllers/Api/ProjectIntegrationController.php)校验来源签名，业务规则见[证据协议](../protocols/项目交付证据协议-v1.md)。
 
@@ -25,6 +25,7 @@
 | 访问令牌管理、签名与审计 | [访问令牌协议 v1](../protocols/访问令牌协议-v1.md) |
 | 项目配置审批和 Agent 执行 | [自动化执行协议 v1](../protocols/项目自动化执行协议-v1.md)、[项目控制器](../../app/Http/Controllers/Api/ProjectAutomationController.php)、[执行控制器](../../app/Http/Controllers/Api/TaskAutomationController.php) |
 | 项目配置生成和安全失败关联 | [项目配置生成与失败诊断](./项目配置生成.md) |
+| 任务累计预算、领取能力、用量与停止回执 | [任务执行预算与观察](./任务执行预算与观察.md) |
 | GitHub、Tester 与 Deployer 结果 | [交付证据协议 v1](../protocols/项目交付证据协议-v1.md) |
 | 应用安装代理 | [运行时协议 v1](../protocols/智能体运行时协议-v1.md) |
 | 持久文件与内容 | [持久化存储](../protocols/持久化存储协议-v1.md)、[文件内容存储](../protocols/文件内容存储协议-v1.md) |

@@ -106,7 +106,7 @@ class TaskAutomation
             if ($task->complete_at || $task->archived_at) {
                 throw new ApiException('请先重新打开任务再调整执行约定');
             }
-            if (array_diff(array_keys($proposal), ['risk_level', 'require_tester', 'require_deployment', 'tester_suite', 'tester_suite_revision', 'tester_case_ids', 'deployment_environment', 'acceptance', 'reason'])) {
+            if (array_diff(array_keys($proposal), ['risk_level', 'require_tester', 'require_deployment', 'tester_suite', 'tester_suite_revision', 'tester_case_ids', 'deployment_environment', 'acceptance', 'reason', 'budget'])) {
                 throw new ApiException('执行约定包含不支持的字段');
             }
             $reason = ProjectAutomationSchema::text($proposal['reason'] ?? '', 1, 2000);
@@ -115,6 +115,9 @@ class TaskAutomation
                 throw new ApiException('任务风险级别无效');
             }
             $policy = $record->policy;
+            if (array_key_exists('budget', $proposal)) {
+                $policy['budget'] = TaskExecutionBudget::proposal($record, $proposal['budget']);
+            }
             foreach (['require_tester', 'require_deployment'] as $key) {
                 if (array_key_exists($key, $proposal)) {
                     if (!is_bool($proposal[$key])) {
@@ -241,7 +244,13 @@ class TaskAutomation
         $record->next_review_at = null;
         $record->save();
         $runs = ProjectAgentRun::whereTaskId($task->id)->whereIn('status', ['queued', 'running', 'waiting']);
-        $runs->update($preserveRuns ? ['task_revision' => $record->revision] : ['status' => 'cancelled', 'secret_hash' => null]);
+        if ($preserveRuns) {
+            $runs->update(['task_revision' => $record->revision]);
+        } else {
+            foreach ($runs->lockForUpdate()->get() as $run) {
+                TaskExecutionBudget::finish($run, 'cancelled');
+            }
+        }
         TaskDeliveryGate::invalidate($task, array_keys(TaskDeliveryGate::KINDS));
         $task->save();
     }
