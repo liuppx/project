@@ -5,6 +5,7 @@ return [
         'run_ttl' => (int) env('PROJECT_AGENT_RUN_TTL', 1800),
         'github_token' => env('PROJECT_GITHUB_TOKEN', ''),
         'github_secret' => env('PROJECT_GITHUB_WEBHOOK_SECRET', ''),
+        'github_required_checks' => env('PROJECT_GITHUB_REQUIRED_CHECKS', '{}'),
         'tester_secret' => env('PROJECT_TESTER_WEBHOOK_SECRET', ''),
         'deployer_secret' => env('PROJECT_DEPLOYER_WEBHOOK_SECRET', ''),
         'observation_seconds' => (int) env('PROJECT_DEPLOY_OBSERVATION_SECONDS', 600),

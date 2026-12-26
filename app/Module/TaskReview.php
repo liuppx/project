@@ -83,10 +83,13 @@ class TaskReview
             'environment' => isset($gates['deployment']) ? ($record->policy['deployment_environment'] ?? 'production') : null,
             'gates' => $gates ?: (object) [], 'report' => $report,
             'waiting_reason' => $waiting ? $record->waiting_reason : null,
+            'waiting_source' => $waiting ? $record->waiting_source : null,
             'review_at' => ($record->follow_up_due_at ?? $record->next_review_at)?->toISOString(),
             'next_step' => $next, 'follow_up' => $followUp, 'follow_up_version' => (int) $record->follow_up_version,
             'permissions' => TaskFollowUp::permissions($record, $userId, $manager, $open && $role) + [
                 'configure_gates' => $human && $manager, 'manage' => $human && $manager,
+                'sync_github' => $manager && !TaskAutomation::executionOnly() && !$record->paused
+                    && $record->repository && $record->head_sha && $record->pull_number,
                 'request' => $manager && !TaskAutomation::executionOnly() && !$record->paused && in_array($state, ['triage', 'ready', 'running'], true)
                     && (!isset($gates['solution']) || $gates['solution']['status'] === 'approved'),
             ],
@@ -105,6 +108,7 @@ class TaskReview
             in_array('rejected', array_column($gates, 'status'), true) => 'revise',
             in_array(true, array_column($gates, 'needs_reassignment'), true) => 'reassign_reviewer',
             in_array('unverified', array_column($assessment['evidence'], 'status'), true) => 'sync_github',
+            ($assessment['evidence']['ci']['facts']['missing_count'] ?? 0) > 0 => 'check_evidence',
             in_array('failed', array_column($assessment['evidence'], 'status'), true) => 'check_evidence',
             $state === 'blocked' => 'unblock',
             in_array($report['status'] ?? null, ['waiting', 'failed', 'expired'], true) || ($report['expired'] ?? false) => 'check_run',

@@ -20,7 +20,7 @@
             <UserAvatar v-for="id in review.next_step.owner_ids" :key="id" :userid="id" :size="20" showName/>
             <strong>{{suggestion}}</strong>
         </div>
-        <p v-if="review.waiting_reason && (!current || current.reason !== review.waiting_reason)" class="waiting-reason">{{review.waiting_reason}}</p>
+        <p v-if="waitingReason && (!current || current.reason !== waitingReason)" class="waiting-reason">{{waitingReason}}</p>
         <time v-if="!current && review.review_at" :datetime="review.review_at">{{$L('复查时间')}} · {{localTime(review.review_at)}}</time>
         <div v-if="canResolve || canSet" class="follow-actions">
             <Button v-if="canResolve" size="small" @click="open('resolve')">{{$L('记录处理结果')}}</Button>
@@ -88,6 +88,10 @@ export default {
     computed: {
         ...mapState(['userId']),
         current() { return this.review.follow_up; },
+        waitingReason() {
+            if (this.review.github_sync?.failure_code && this.review.waiting_source === 'github') return '';
+            return this.review.waiting_reason;
+        },
         suggestion() {
             return {
                 reassign: this.$L('跟进人已无法查看任务，请重新指派'),
@@ -95,7 +99,7 @@ export default {
                 check_pause: this.$L('核对暂停原因，确认可以继续后再恢复'),
                 revise: this.$L('按退回意见补充依据后重新发起'),
                 sync_github: this.$L('检查 GitHub 集成并重新核验'),
-                check_evidence: this.$L('检查失败报告并补充当前版本的证据'),
+                check_evidence: this.review.evidence.ci?.facts?.missing_count ? this.$L('核对当前提交是否已触发全部必需检查') : this.$L('检查失败报告并补充当前版本的证据'),
                 unblock: this.$L('明确阻塞原因、跟进人和恢复条件'),
                 check_run: this.$L('核对执行报告和剩余额度，再决定是否重试'),
                 check_waiting: this.$L('确认当前等待事项和复查时间'),

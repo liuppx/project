@@ -12,6 +12,7 @@ use App\Models\ProjectTask;
 use App\Models\ProjectTaskAutomation;
 use App\Models\User;
 use App\Module\Base;
+use App\Module\ProjectAutomationReconciler;
 use App\Module\TaskAgentExecution;
 use App\Module\TaskAutomation;
 use App\Module\TaskExecutionBudget;
@@ -173,7 +174,11 @@ class TaskAutomationController extends AbstractController
     public function sync()
     {
         $task = $this->editableTask();
-        \App\Module\ProjectAutomationReconciler::enqueue((int) $task->id);
+        $revision = Request::input('revision');
+        if ($revision !== null && (!is_int($revision) || $revision < 1)) {
+            throw new ApiException('任务版本已更新，请刷新后重试');
+        }
+        ProjectAutomationReconciler::enqueue((int) $task->id, $revision, actorId: User::userid());
         return Base::retSuccess('已加入证据核验队列');
     }
 

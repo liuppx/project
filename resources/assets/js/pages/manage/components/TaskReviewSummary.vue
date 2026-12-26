@@ -24,16 +24,7 @@
             <span v-if="review.report.client">{{review.report.client}} · {{review.report.model || $L('未提供可核实的模型标识')}}</span>
             <p v-if="review.report.summary && review.report.summary !== review.waiting_reason">{{review.report.summary}}</p>
         </div>
-        <div v-if="Object.keys(review.evidence).length" class="verification">
-            <h4>{{$L('当前版本交付证据')}}</h4>
-            <div class="proofs">
-                <div v-for="(item, kind) in review.evidence" :key="kind" class="proof" :class="item.status">
-                    <a v-if="isSecureLink(item.url)" :href="item.url" target="_blank" rel="noopener noreferrer">{{proofName(kind)}} · {{proofStatus(item.status)}} ↗</a>
-                    <span v-else>{{proofName(kind)}} · {{proofStatus(item.status)}}</span>
-                    <small v-if="!item.required">{{$L('可选')}}</small>
-                </div>
-            </div>
-        </div>
+        <TaskEvidence v-if="Object.keys(review.evidence).length" :review="review" :readonly="readonly" @on-update="$emit('on-update')"/>
         <p v-if="budget && budget.usage.runs" class="usage">
             {{$L('累计授权时间')}} · {{budget.usage.runtime_seconds == null ? $L('未知') : $L('(*) 秒', budget.usage.runtime_seconds)}}
             · {{$L('报告费用')}} {{cost}} · {{$L('未经账单核验')}}
@@ -45,11 +36,12 @@
 </template>
 <script>
 import TaskDeliveryGates from './TaskDeliveryGates.vue';
+import TaskEvidence from './TaskEvidence.vue';
 import TaskFollowUp from './TaskFollowUp.vue';
 
 export default {
     name: 'TaskReviewSummary',
-    components: {TaskDeliveryGates, TaskFollowUp},
+    components: {TaskDeliveryGates, TaskEvidence, TaskFollowUp},
     props: {review: {type: Object, required: true}, budget: Object, readonly: Boolean, standalone: Boolean},
     computed: {
         task() { return {id: this.review.task_id, project_id: this.review.project_id, name: this.review.goal}; },
@@ -74,26 +66,13 @@ export default {
         },
     },
     methods: {
-        isSecureLink(url) {
-            try {
-                const link = new URL(url);
-                return link.protocol === 'https:' && !link.username && !link.password;
-            } catch { return false; }
-        },
         riskName(risk) { return {low: this.$L('低风险'), medium: this.$L('中风险'), high: this.$L('高风险')}[risk] || risk; },
-        proofName(kind) { return {pr: this.$L('PR 合并'), ci: 'CI', tester: 'Tester', deployment: this.$L('部署观察')}[kind] || kind; },
-        proofStatus(status) {
-            return {
-                missing: this.$L('未收到'), pending: this.$L('待确认'), passed: this.$L('已通过'), failed: this.$L('失败'),
-                unverified: this.$L('核验失败'), outdated: this.$L('授权已变化'),
-            }[status] || status;
-        },
     },
 };
 </script>
 <style scoped>
 .task-review-summary { min-width: 0; overflow-wrap: anywhere; line-height: 1.6; font-size: 14px; }
-header, .target, .proofs { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+header, .target { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
 header { margin-bottom: 6px; }
 .target { font-size: 13px; }
 .target code { font-size: 12px; }
@@ -101,10 +80,8 @@ h3 { margin-bottom: 8px; font-size: 16px; }
 h4 { margin: 10px 0 3px; font-size: 13px; }
 ul { margin: 0; padding-left: 18px; }
 p, li { white-space: pre-wrap; }
-.run span, .proof small { margin-left: 6px; }
+.run span { margin-left: 6px; }
 .usage { white-space: normal; margin-top: 10px; font-size: 12px; opacity: .85; }
-.proof a { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
-.proof.passed { color: #16764b; }
-.proof.failed, .risk-high, .proof.unverified, .proof.outdated { color: #b43727; font-weight: 600; }
+.risk-high { color: #b43727; font-weight: 600; }
 a:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
 </style>

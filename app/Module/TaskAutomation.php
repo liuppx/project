@@ -237,7 +237,6 @@ class TaskAutomation
                 $record->pull_number = $pullNumber ?: null;
                 self::invalidate($task, $record, '交付版本已变更', true);
                 self::event($task, 'task.target', ['head_sha' => $sha, 'pull_number' => $pullNumber]);
-                ProjectAutomationReconciler::enqueue((int) $task->id);
             }
             return $record->fresh();
         });
@@ -250,6 +249,7 @@ class TaskAutomation
         $record->waiting_source = null;
         $record->next_review_at = null;
         $record->save();
+        ProjectAutomationReconciler::resetForRevision($record);
         $runs = ProjectAgentRun::whereTaskId($task->id)->whereIn('status', ['queued', 'running', 'waiting']);
         if ($preserveRuns) {
             $runs->update(['task_revision' => $record->revision]);

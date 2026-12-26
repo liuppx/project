@@ -208,6 +208,7 @@ class TaskReviewTest extends TestCase
     {
         $task = $this->task();
         TaskAutomation::target($task, 1, str_repeat('b', 40), 15);
+        DB::table('project_evidence_syncs')->where('task_id', 1)->update(['last_attempt_at' => now()]);
         $evidence = ['project_id' => 1, 'task_id' => 1, 'task_revision' => 2, 'head_sha' => str_repeat('b', 40),
             'status' => 'passed', 'source' => 'github', 'kind' => 'pr', 'details' => '{}', 'url' => 'https://github.com/example/a/pull/15'];
         DB::table('project_delivery_evidences')->insert($evidence);

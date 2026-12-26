@@ -17,7 +17,7 @@
                             <Alert v-if="missing.length" type="warning">{{$L('缺少当前版本的通过证据')}} · {{missing.join(', ')}}</Alert>
                             <Alert v-if="automation.waiting_reason" type="info">{{automation.waiting_reason}} {{automation.next_review_at || ''}}</Alert>
                         </template>
-                        <Alert v-if="sync && sync.last_error" type="error">{{sync.last_error}}</Alert>
+                        <Alert v-if="sync && sync.last_error && !(review && review.github_sync)" type="error">{{sync.last_error}}</Alert>
                         <details v-if="budget && (budget.enabled || budget.usage.runs)" :open="!!budget.request_blockers.length" class="execution-budget">
                             <summary>{{$L('任务执行预算')}}</summary>
                             <div class="budget-grid">
@@ -39,7 +39,7 @@
                             <Button v-if="editable && review.permissions.request" :disabled="requestBlocked" :loading="saving" @click="action('request')">{{$L('请求 Agent 执行')}}</Button>
                             <Button v-if="editable" :loading="saving" @click="openPause">{{automation.paused ? $L('恢复自动化') : $L('暂停自动化')}}</Button>
                             <Button v-if="editable && budget" :loading="saving" @click="openBudget">{{$L('调整执行预算')}}</Button>
-                            <Button v-if="editable && automation.pull_number" :loading="saving" @click="action('sync')">{{$L('重新核验 GitHub')}}</Button>
+                            <Button v-if="editable && automation.pull_number && !review.github_sync && !automation.paused" :loading="saving" @click="action('sync')">{{$L('重新核验 GitHub')}}</Button>
                             <Button :loading="loading" @click="load">{{$L('刷新')}}</Button>
                         </div>
                         <details @toggle="historyOpen = $event.target.open">

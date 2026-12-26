@@ -33,3 +33,14 @@ jobs:
 
       - name: Build frontend
         run: npm run build
+
+      # Keep only the output of this job for matching-commit browser tests.
+      - name: Retain the PR web assets for isolated verification
+        uses: actions/upload-artifact@v4
+        with:
+          name: project-web-${{ github.sha }}
+          path: |
+            public/manifest.json
+            public/js/build/
+          if-no-files-found: error
+          retention-days: 3

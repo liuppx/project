@@ -187,6 +187,7 @@ features:
       - task.complete.howto
       - task.delivery-gates.howto
       - task.agent-execution.howto
+      - task.delivery-evidence.howto
       - task.review-follow-up.howto
       - task.execution-budget.howto
       - task.execution-stop.howto

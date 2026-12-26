@@ -116,6 +116,7 @@ trait ProjectDeliveryDatabase
         (require database_path('migrations/2026_12_25_000001_add_execution_budget_observations.php'))->up();
         (require database_path('migrations/2026_12_18_000001_create_project_task_delivery_gates.php'))->up();
         (require database_path('migrations/2026_12_26_000001_add_task_follow_up.php'))->up();
+        (require database_path('migrations/2026_12_26_000002_add_evidence_check_state.php'))->up();
         Schema::create('project_logs', function (Blueprint $table) {
             $table->id();
             $table->integer('project_id');

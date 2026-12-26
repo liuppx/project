@@ -116,10 +116,11 @@ class ProjectAutomationTest extends TestCase
         $http = new \Illuminate\Http\Client\Factory;
         $http->preventStrayRequests();
         $http->fake([
-            'api.github.com/repos/*/pulls/*' => Http::response(['merged' => $merged, 'base' => ['repo' => ['full_name' => 'yeying-community/project']],
+            'api.github.com/repos/*/pulls/*' => Http::response(['number' => 21, 'state' => $merged ? 'closed' : 'open', 'merged' => $merged, 'base' => ['repo' => ['full_name' => 'yeying-community/project']],
                 'head' => ['sha' => $sha ?: str_repeat('a', 40)], 'updated_at' => '2026-12-17T12:00:00Z']),
-            'api.github.com/repos/*/commits/*/check-runs*' => Http::response(['total_count' => 1, 'check_runs' => [['status' => 'completed', 'conclusion' => $conclusion]]]),
-            'api.github.com/repos/*/commits/*/status*' => Http::response(['total_count' => 0, 'statuses' => [], 'state' => 'pending']),
+            'api.github.com/repos/*/commits/*/check-runs*' => Http::response(['total_count' => 1, 'check_runs' => [['head_sha' => $sha ?: str_repeat('a', 40),
+                'app' => ['slug' => 'github-actions'], 'name' => 'phpunit', 'status' => 'completed', 'conclusion' => $conclusion]]]),
+            'api.github.com/repos/*/commits/*/status*' => Http::response(['sha' => $sha ?: str_repeat('a', 40), 'total_count' => 0, 'statuses' => [], 'state' => 'pending']),
         ]);
         Http::swap($http);
     }
@@ -537,7 +538,8 @@ class ProjectAutomationTest extends TestCase
     {
         $task = $this->withTarget();
         $this->rejected(fn () => TaskAutomation::target($task, 2, str_repeat('b', 41), 21), '有效的目标提交');
-        TaskDeliveryEvidence::record($task, 'github', $this->evidence('pr'), 'github-pr-1', false);
+        $this->fakeGitHub(true, 'failure');
+        $this->assertTrue(ProjectAutomationReconciler::process(1));
         $this->assertSame(['ci'], TaskAutomation::missingEvidence(TaskAutomation::current($task)));
         TaskAutomation::target($task, 2, str_repeat('b', 40), 21);
         $this->assertSame(['pr', 'ci'], TaskAutomation::missingEvidence(TaskAutomation::current($task)));
@@ -546,8 +548,8 @@ class ProjectAutomationTest extends TestCase
     public function test_reopening_task_invalidates_evidence_and_advances_revision(): void
     {
         $task = $this->withTarget();
-        TaskDeliveryEvidence::record($task, 'github', $this->evidence('pr'), 'github-reopen-pr', false);
-        TaskDeliveryEvidence::record($task, 'github', $this->evidence('ci'), 'github-reopen-ci', false);
+        $this->fakeGitHub();
+        $this->assertTrue(ProjectAutomationReconciler::process(1));
         $record = TaskAutomation::current($task);
         $this->assertSame([], TaskAutomation::missingEvidence($record));
 
@@ -610,6 +612,79 @@ class ProjectAutomationTest extends TestCase
         $this->assertSame('failed', ProjectDeliveryEvidence::orderByDesc('id')->first()->status);
     }
 
+    public function test_a_new_github_notification_holds_acceptance_until_a_current_observation(): void
+    {
+        $task = $this->withTarget();
+        $this->fakeGitHub();
+        TaskDeliveryEvidence::github($task);
+        $gate = $task->fresh()->delivery_gates['acceptance'];
+        $this->assertTrue(ProjectTaskDeliveryGate::where('kind', 'acceptance')->sole()->actionable);
+        config()->set('dootask.project_automation.github_secret', 'event-test');
+        $body = json_encode(['repository' => ['full_name' => 'yeying-community/project'], 'number' => 21]);
+        $request = Request::create('/api/project/integration/github', 'POST', [], [], [], [
+            'CONTENT_TYPE' => 'application/json', 'HTTP_X_GITHUB_EVENT' => 'pull_request',
+            'HTTP_X_HUB_SIGNATURE_256' => 'sha256=' . hash_hmac('sha256', $body, 'event-test'),
+        ], $body);
+        $this->assertSame([1], TaskDeliveryEvidence::githubWebhook($request));
+        $this->assertSame(['pr', 'ci'], TaskAutomation::missingEvidence(TaskAutomation::current($task)));
+        $this->assertFalse(ProjectTaskDeliveryGate::where('kind', 'acceptance')->sole()->actionable);
+        $this->rejected(fn () => TaskDeliveryGate::decide($task, 1, 'acceptance', $gate['revision'], 'approved', '等待同步'), '证据齐全');
+        $this->assertTrue(ProjectAutomationReconciler::process(1));
+        $this->assertSame([], TaskAutomation::missingEvidence(TaskAutomation::current($task)));
+        $this->assertTrue(ProjectTaskDeliveryGate::where('kind', 'acceptance')->sole()->actionable);
+    }
+
+    public function test_tester_success_requires_a_real_count_for_every_distinct_case(): void
+    {
+        $task = $this->withTarget();
+        $caseIds = ['PJ-AUTO-001', 'PJ-AUTO-002'];
+        TaskAutomation::plan($task, ['require_tester' => true, 'tester_suite' => 'project',
+            'tester_suite_revision' => 'suite-v1', 'tester_case_ids' => $caseIds, 'reason' => '要求双项回归'], 2);
+        $payload = $this->evidence();
+        $payload['details']['case_ids'] = $caseIds;
+        $this->rejected(fn () => TaskDeliveryEvidence::record($task, 'tester', $payload, 'tester-partial-total'), '全部通过');
+        $payload['details']['passed'] = 2;
+        foreach (['failed' => false, 'skipped' => '0', 'passed' => '2 runs', 'flaky' => 1] as $key => $value) {
+            $invalid = $payload;
+            $invalid['details'][$key] = $value;
+            $this->rejected(fn () => TaskDeliveryEvidence::record($task, 'tester', $invalid, 'tester-bad-' . $key), '全部通过');
+        }
+        $this->assertFalse(TaskDeliveryEvidence::record($task, 'tester', $payload, 'tester-full-success')['duplicate']);
+        $this->assertSame(1, ProjectDeliveryEvidence::count());
+    }
+
+    public function test_a_new_batch_with_missing_cases_replaces_an_earlier_success_without_claiming_coverage(): void
+    {
+        $task = $this->withTarget();
+        $cases = ['PJ-AUTO-001', 'PJ-AUTO-002'];
+        $record = TaskAutomation::plan($task, ['require_tester' => true, 'tester_suite' => 'project',
+            'tester_suite_revision' => 'suite-v1', 'tester_case_ids' => $cases, 'reason' => '检查完整批次'], 2);
+        $payload = $this->evidence();
+        $payload['details']['case_ids'] = $cases;
+        $payload['details']['passed'] = 2;
+        $payload['details']['started_at'] = time() - 60;
+        $this->rejected(fn () => TaskDeliveryEvidence::record($task, 'tester', $payload, 'tester-before-task'), '已过期');
+        $payload['details']['started_at'] = $payload['details']['occurred_at'];
+        TaskDeliveryEvidence::record($task, 'tester', $payload, 'tester-first-verified');
+        $this->assertNotContains('tester', TaskAutomation::missingEvidence($record));
+        $payload['details']['occurred_at']++;
+        $payload['details']['run_id'] = 'run-2';
+        $payload['details']['case_ids'] = [$cases[0]];
+        $payload['details']['missing_case_ids'] = [$cases[1]];
+        $payload['details']['passed'] = 1;
+        $payload['details']['internal'] = 'private field';
+        $this->rejected(fn () => TaskDeliveryEvidence::record($task, 'tester', $payload, 'tester-false-pass'), '套件和用例');
+        $payload['status'] = 'failed';
+        TaskDeliveryEvidence::record($task, 'tester', $payload, 'tester-next-incomplete');
+        $review = TaskDeliveryEvidence::assessment($record);
+        $this->assertContains('tester', $review['missing']);
+        $this->assertSame('failed', $review['evidence']['tester']['status']);
+        $this->assertSame(1, $review['evidence']['tester']['facts']['missing_count']);
+        $this->assertSame([$cases[1]], $review['evidence']['tester']['facts']['missing_case_ids']);
+        $this->assertStringNotContainsString('private field', json_encode($review));
+        $this->assertSame($cases, $review['tester_required']['case_ids']);
+    }
+
     public function test_signed_webhook_enforces_hmac_timestamp_and_project_binding(): void
     {
         $this->withTarget();
@@ -625,7 +700,12 @@ class ProjectAutomationTest extends TestCase
         $this->rejected(fn () => TaskDeliveryEvidence::receive($make($payload, (string) time(), 'wrong')), '签名无效');
         $this->rejected(fn () => TaskDeliveryEvidence::receive($make($payload, (string) (time() - 600))), '已过期');
         $this->rejected(fn () => TaskDeliveryEvidence::receive($make(array_replace($payload, ['project_id' => 2]), (string) time())), '来源、仓库');
+        $this->rejected(fn () => TaskDeliveryEvidence::receive($make(array_replace($payload, ['revision' => '2x']), (string) time())), '来源、仓库');
         $this->assertFalse(TaskDeliveryEvidence::receive($make($payload, (string) time()))['duplicate']);
+        config()->set('dootask.project_automation.tester_secret', 'rotated-test-secret');
+        $this->rejected(fn () => TaskDeliveryEvidence::receive($make($payload, (string) time())), '签名无效');
+        $this->assertTrue(TaskDeliveryEvidence::receive($make($payload, (string) time(), 'rotated-test-secret'))['duplicate']);
+        $this->assertSame(1, ProjectDeliveryEvidence::count());
     }
 
     public function test_finished_archived_or_paused_task_rejects_new_evidence(): void
