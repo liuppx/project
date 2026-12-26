@@ -282,6 +282,7 @@ class ProjectAutomationTest extends TestCase
             Request::create('/api/project/task/update', 'POST', ['task_id' => 1]),
             Request::create('/api/project/execution/request', 'POST', ['task_id' => 1]),
             Request::create('/api/project/execution/transition', 'POST', ['task_id' => 1]),
+            Request::create('/api/project/execution/followup', 'POST', ['task_id' => 1]),
             Request::create('/api/dialog/msg/sendtext', 'POST', ['dialog_id' => 1]),
             Request::create('/api/file/lists', 'GET'),
             Request::create('/api/project/execution/claim', 'GET', ['task_id' => 1]),
@@ -393,6 +394,22 @@ class ProjectAutomationTest extends TestCase
 
         $this->assertSame($configuredRevision + 1, $task->fresh()->delivery_gates['solution']['revision']);
         $this->rejected(fn () => TaskDeliveryGate::decide($task, 1, 'solution', $configuredRevision, 'approved', '旧版本的方案结论'), '关卡已更新');
+    }
+
+    public function test_manual_unblock_clears_only_transition_waits_and_preserves_independent_alerts(): void
+    {
+        $task = $this->managed();
+        TaskAutomation::transition($task, 1, 'blocked', '等待环境', 'transition-blocked');
+        $this->assertSame('transition', TaskAutomation::current($task)->waiting_source);
+        $ready = ProjectFlowItem::where('workflow_key', 'ready')->firstOrFail();
+        $task->refresh()->updateTask(['flow_item_id' => $ready->id]);
+        $this->assertNull(TaskAutomation::current($task)->next_review_at);
+        $this->assertNull(TaskAutomation::current($task)->waiting_reason);
+        TaskAutomation::transition($task, 1, 'blocked', '等待环境', 'transition-blocked-second');
+        DB::table('project_task_automations')->where('task_id', 1)->update(['waiting_source' => 'run']);
+        $task->refresh()->updateTask(['flow_item_id' => $ready->id]);
+        $this->assertSame('等待环境', TaskAutomation::current($task)->waiting_reason);
+        $this->assertNotNull(TaskAutomation::current($task)->next_review_at);
     }
 
     public function test_transition_is_idempotent_and_conflicting_reuse_is_rejected(): void
@@ -662,6 +679,12 @@ class ProjectAutomationTest extends TestCase
         $this->rejected(fn () => TaskDeliveryEvidence::record($task, 'deployer', $payload, 'deployment-old-gate'), '部署授权');
         $payload['details']['gate_revision'] = $task->fresh()->delivery_gates['deployment']['revision'];
         $this->assertFalse(TaskDeliveryEvidence::record($task, 'deployer', $payload, 'deployment-approved', false)['duplicate']);
+        $record = TaskAutomation::current($task);
+        $this->assertNotContains('deployment', TaskAutomation::missingEvidence($record));
+        TaskDeliveryGate::configure($task, 2, 'deployment', 1, 2);
+        TaskDeliveryGate::decide($task, 1, 'deployment', 3, 'approved', '第二次授权');
+        $this->assertContains('deployment', TaskAutomation::missingEvidence($record));
+        $this->assertSame('outdated', TaskDeliveryEvidence::assessment($record)['evidence']['deployment']['status']);
     }
 
     public function test_configuration_cas_and_automatic_additions_preserve_meaning(): void
@@ -1389,7 +1412,10 @@ class ProjectAutomationTest extends TestCase
         $http->preventStrayRequests();
         $http->fake(['*' => Http::response([], 503)]);
         Http::swap($http);
+        $this->assertTrue(ProjectTaskDeliveryGate::where('kind', 'acceptance')->sole()->actionable);
         $this->assertFalse(ProjectAutomationReconciler::process((int) $task->id));
+        $this->assertFalse(ProjectTaskDeliveryGate::where('kind', 'acceptance')->sole()->actionable);
+        $this->assertSame('unverified', TaskDeliveryEvidence::assessment($record)['evidence']['ci']['status']);
 
         $this->assertSame(['pr', 'ci'], TaskAutomation::missingEvidence($record->fresh()));
         $gate = $task->fresh()->delivery_gates['acceptance'];
@@ -1403,6 +1429,7 @@ class ProjectAutomationTest extends TestCase
         $this->assertNull($record->fresh()->waiting_reason);
         $this->assertNull($record->fresh()->next_review_at);
         $this->assertSame(4, ProjectDeliveryEvidence::whereTaskId($task->id)->count());
+        $this->assertTrue(ProjectTaskDeliveryGate::where('kind', 'acceptance')->sole()->actionable);
     }
 
     public function test_repeated_github_snapshot_can_restore_a_previous_success(): void

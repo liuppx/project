@@ -33,6 +33,7 @@ trait ProjectDeliveryDatabase
         Schema::create('project_tasks', function (Blueprint $table) {
             $table->id();
             $table->integer('project_id')->default(1);
+            $table->integer('visibility')->default(1);
             $table->integer('parent_id')->default(0);
             $table->integer('column_id')->default(1);
             $table->integer('dialog_id')->default(0);
@@ -71,9 +72,15 @@ trait ProjectDeliveryDatabase
             $table->id();
             $table->integer('project_id')->default(1);
             $table->integer('task_id');
+            $table->integer('task_pid')->default(0);
             $table->integer('userid');
             $table->integer('owner')->default(1);
             $table->timestamps();
+        });
+        Schema::create('project_task_visibility_users', function (Blueprint $table) {
+            $table->id();
+            $table->integer('task_id');
+            $table->integer('userid');
         });
         Schema::create('project_permissions', function (Blueprint $table) {
             $table->id();
@@ -108,6 +115,7 @@ trait ProjectDeliveryDatabase
         (require database_path('migrations/2026_12_17_000002_add_claim_request_hash_to_project_agent_runs.php'))->up();
         (require database_path('migrations/2026_12_25_000001_add_execution_budget_observations.php'))->up();
         (require database_path('migrations/2026_12_18_000001_create_project_task_delivery_gates.php'))->up();
+        (require database_path('migrations/2026_12_26_000001_add_task_follow_up.php'))->up();
         Schema::create('project_logs', function (Blueprint $table) {
             $table->id();
             $table->integer('project_id');

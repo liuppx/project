@@ -6,6 +6,7 @@ use App\Models\ProjectTask;
 use App\Models\User;
 use App\Module\Base;
 use App\Module\TaskDeliveryGate;
+use App\Module\TaskReview;
 use Illuminate\Support\Facades\Request;
 
 class TaskDeliveryGateController extends AbstractController
@@ -14,7 +15,7 @@ class TaskDeliveryGateController extends AbstractController
     public function lists()
     {
         User::auth();
-        $task = ProjectTask::findForDepartmentView((int) Request::input('task_id'));
+        $task = TaskReview::forView((int) Request::input('task_id'));
         return Base::retSuccess('success', $task->delivery_gates ?: (object) []);
     }
 

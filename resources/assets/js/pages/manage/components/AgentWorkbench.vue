@@ -1,32 +1,64 @@
 <template>
-    <section v-if="visible" class="agent-workbench">
+    <section v-if="visible" class="agent-workbench" :aria-busy="loading">
         <header>
             <div class="workbench-heading">
                 <h2>{{$L('Agent 工作台')}}</h2>
                 <p>{{$L('查看自动化任务、待审核事项和待处理异常。')}}</p>
             </div>
-            <Button size="small" :loading="loading" @click="load">{{$L('刷新')}}</Button>
+            <Button size="small" :loading="loading" @click="load()">{{$L('刷新')}}</Button>
         </header>
         <Alert v-if="error" type="error">{{error}}</Alert>
-        <RadioGroup v-if="total || filterTouched" v-model="filter" type="button" size="small" @on-change="markFilterSelected">
+        <RadioGroup class="workbench-tabs" v-if="total || filterTouched" v-model="filter" type="button" size="small" @on-change="markFilterSelected">
             <Radio label="review">{{$L('需要我审核')}}</Radio>
             <Radio label="running">{{$L('Agent 执行中')}}</Radio>
             <Radio label="waiting">{{$L('等待与异常')}}</Radio>
             <Radio label="all">{{$L('全部')}}</Radio>
         </RadioGroup>
-        <div v-if="(total || filterTouched) && !filtered.length && !loading" class="workbench-empty">
+        <div v-if="loading && !items.length" class="workbench-empty" role="status">{{$L('加载中')}}</div>
+        <div v-if="(total || filterTouched) && !items.length && !loading && !error" class="workbench-empty" role="status">
             <span>{{$L('当前分类暂无事项')}}</span>
             <Button v-if="filter !== 'all'" type="text" size="small" @click="showAll">{{$L('查看全部')}}</Button>
         </div>
-        <ul v-if="filtered.length">
-            <li v-for="item in filtered" :key="item.task.id">
-                <button class="task-link" @click="$store.dispatch('openTask', {id: item.task.id})">#{{item.task.id}} {{item.task.name}}</button>
-                <span>v{{item.automation.revision}} · {{runStatus(item)}}</span>
-                <span v-for="kind in item.reviews" :key="`review-${kind}`" class="review-label">{{reviewLabel(kind)}}</span>
-                <p v-if="item.automation.waiting_reason">{{item.automation.waiting_reason}}</p>
-                <p v-if="item.run && item.run.identity">{{item.run.identity.client}} · {{item.run.identity.model || $L('未提供可核实的模型标识')}}</p>
+        <ul v-if="items.length">
+            <li v-for="item in items" :key="item.task.id">
+                <div class="task-heading">
+                    <button class="task-link" @click="$store.dispatch('openTask', {id: item.task.id})">#{{item.task.id}} {{item.task.name}}</button>
+                    <Button size="small" @click="openReview(item.task.id)">{{$L('查看摘要')}}</Button>
+                </div>
+                <div class="task-meta">
+                    <strong v-if="item.overdue" class="attention">{{$L('复查已逾期')}}</strong>
+                    <span v-if="item.automation.risk_level" :class="{attention: item.automation.risk_level === 'high'}">{{riskName(item.automation.risk_level)}}</span>
+                    <span v-for="kind in item.reviews" :key="'review-' + kind" class="review-label">{{reviewLabel(kind)}}</span>
+                    <span v-for="kind in item.rejected" :key="'returned-' + kind" class="attention">{{$L('(*)已退回', reviewLabel(kind))}}</span>
+                    <span v-if="item.reviewer_left" class="attention">{{$L('确认人已离开项目')}}</span>
+                    <span v-if="item.failed_evidence" class="attention">{{$L('(*)核验未通过', evidenceName(item.failed_evidence))}}</span>
+                    <span v-if="item.state === 'blocked'" class="attention">{{$L('阻塞')}}</span>
+                    <span v-else-if="item.state === 'review' && !item.reviews.length">{{$L('待人工审核')}}</span>
+                    <span v-if="item.run || item.automation.paused">{{runStatus(item)}}</span>
+                    <time v-if="item.review_at" :datetime="item.review_at">{{$L('复查时间')}} · {{localTime(item.review_at)}}</time>
+                    <time v-else-if="item.waiting_since && (item.reviews.length || filter === 'waiting')" :datetime="item.waiting_since">{{$L('已等待 (*)', waitDuration(item.waiting_since))}}</time>
+                    <span>v{{item.automation.revision}}</span>
+                </div>
+                <div v-if="item.follow_up" class="follow-note">
+                    <UserAvatar :userid="item.follow_up.owner_id" :size="20" showName/>
+                    <span v-if="item.follow_up.stale" class="attention">{{$L('需复核')}}</span>
+                    <p>{{item.follow_up.next_action}}</p>
+                </div>
+                <p v-else-if="reason(item)">{{reason(item)}}</p>
             </li>
         </ul>
+        <div>
+            <Modal v-model="reviewVisible" :title="$L('审核摘要')" width="660" :mask-closable="false" footer-hide>
+                <p v-if="reviewLoading && !summary" role="status">{{$L('加载中')}}</p>
+                <Alert v-if="reviewError" type="error">{{reviewError}}</Alert>
+                <TaskReviewSummary v-if="summary" :key="summary.review.task_id" :review="summary.review" :budget="summary.budget"
+                                   standalone :readonly="reviewLoading || !!reviewError" @on-update="afterReview"/>
+                <div class="summary-actions">
+                    <Button size="small" :loading="reviewLoading" @click="loadReview">{{$L('刷新')}}</Button>
+                    <Button size="small" @click="openTask">{{$L('打开任务')}}</Button>
+                </div>
+            </Modal>
+        </div>
         <Page v-if="total > 50" :total="total" :page-size="50" :current="page" size="small" @on-change="changePage"/>
         <h3 v-if="versions.length">{{$L('待审核项目配置')}}</h3>
         <p v-for="version in versions" :key="version.id">
@@ -39,30 +71,91 @@
 </template>
 <script>
 import ProjectAutomation from './ProjectAutomation.vue';
+import TaskReviewSummary from './TaskReviewSummary.vue';
 export default {
-    components: {ProjectAutomation},
-    data() { return {items: [], versions: [], total: 0, page: 1, filter: 'auto', filterTouched: false, loading: false, reloadRequested: false, error: '', configVisible: false, selectedProject: 0}; },
+    components: {ProjectAutomation, TaskReviewSummary},
+    data() {
+        return {
+            items: [], versions: [], total: 0, page: 1, filter: 'auto', filterTouched: false,
+            loading: false, reloadRequested: false, error: '', configVisible: false, selectedProject: 0,
+            selectedTask: 0, reviewVisible: false, reviewLoading: false, reviewError: '', reviewSequence: 0,
+            summary: null, serverTime: null,
+        };
+    },
     mounted() { this.load(); },
     activated() { this.load(); },
     computed: {
-        visible() { return this.total > 0 || this.versions.length > 0 || Boolean(this.error) || this.filterTouched; },
-        filtered() {
-            return this.items.filter(item => this.filter === 'all'
-                || (this.filter === 'review' && item.reviews.length)
-                || (this.filter === 'running' && item.run && ['queued', 'running'].includes(item.run.status) && !item.expired && !item.automation.paused)
-                || (this.filter === 'waiting' && (item.expired || item.automation.paused || item.automation.waiting_reason || (item.run && ['waiting', 'failed', 'expired'].includes(item.run.status)))));
+        visible() { return this.total > 0 || this.versions.length > 0 || Boolean(this.error) || this.filterTouched || this.reviewVisible; },
+    },
+    watch: {
+        reviewVisible(value) {
+            if (!value) {
+                this.reviewSequence++;
+                this.summary = null;
+            }
         },
     },
     methods: {
+        riskName(risk) { return {low: this.$L('低风险'), medium: this.$L('中风险'), high: this.$L('高风险')}[risk] || risk; },
+        evidenceName(kind) { return {pr: this.$L('PR 合并'), ci: 'CI', tester: 'Tester', deployment: this.$L('部署观察')}[kind] || kind; },
+        reason(item) {
+            return 'waiting_reason' in item ? item.waiting_reason : item.automation.waiting_reason;
+        },
+        waitDuration(start) {
+            const minutes = Math.max(0, Math.floor(((this.serverTime || Date.now()) - new Date(start).getTime()) / 60000));
+            if (minutes >= 1440) return this.$L('(*) 天', Math.floor(minutes / 1440));
+            if (minutes >= 60) return this.$L('(*) 小时', Math.floor(minutes / 60));
+            return minutes ? this.$L('(*) 分钟', minutes) : this.$L('不到 1 分钟');
+        },
+        localTime(value) { return $A.newDateString(new Date(value), 'YYYY-MM-DD HH:mm'); },
+        openReview(taskId) {
+            this.selectedTask = taskId;
+            this.reviewVisible = true;
+            this.summary = null;
+            this.loadReview();
+        },
+        openTask() {
+            this.reviewVisible = false;
+            this.$store.dispatch('openTask', {id: this.selectedTask});
+        },
+        async loadReview() {
+            const taskId = this.selectedTask;
+            const sequence = ++this.reviewSequence;
+            this.reviewLoading = true;
+            this.reviewError = '';
+            try {
+                const {data} = await this.$store.dispatch('call', {url: 'project/execution/one', data: {task_id: taskId, view: 'review'}});
+                if (sequence !== this.reviewSequence) return;
+                if (Number(data.review?.task_id) !== Number(taskId)) {
+                    this.reviewError = this.$L('暂时无法显示摘要，请打开任务查看');
+                    this.summary = null;
+                    return;
+                }
+                this.summary = data;
+            } catch ({msg}) {
+                if (sequence === this.reviewSequence) {
+                    this.summary = null;
+                    this.reviewError = msg || this.$L('加载失败');
+                }
+            } finally {
+                if (sequence === this.reviewSequence) this.reviewLoading = false;
+            }
+        },
+        afterReview() {
+            this.loadReview();
+            this.load(true);
+        },
         markFilterSelected() {
             this.filterTouched = true;
             this.page = 1;
+            this.items = [];
             this.load(true);
         },
         showAll() {
             this.filter = 'all';
             this.filterTouched = true;
             this.page = 1;
+            this.items = [];
             this.load(true);
         },
         runStatus(item) {
@@ -73,7 +166,7 @@ export default {
         reviewLabel(kind) {
             return {solution: this.$L('方案评审'), deployment: this.$L('部署确认'), acceptance: this.$L('最终验收')}[kind] || this.$L('等待你的审核');
         },
-        changePage(page) { this.page = page; this.load(true); },
+        changePage(page) { this.filterTouched = true; this.page = page; this.items = []; this.load(true); },
         async load(queueIfBusy = false) {
             if (this.loading) {
                 if (queueIfBusy) this.reloadRequested = true;
@@ -81,19 +174,21 @@ export default {
             }
             this.loading = true;
             this.error = '';
-            const requestedFilter = this.filter;
+            const requestedFilter = this.filterTouched ? this.filter : 'auto';
             const requestedPage = this.page;
+            const current = () => requestedFilter === (this.filterTouched ? this.filter : 'auto') && requestedPage === this.page;
             try {
                 const {data} = await this.$store.dispatch('call', {url: 'project/execution/workbench', data: {page: requestedPage, filter: requestedFilter}});
-                if (requestedFilter === this.filter && requestedPage === this.page) {
+                if (current()) {
                     this.items = data.items;
+                    this.serverTime = data.server_time ? new Date(data.server_time).getTime() : null;
                     this.versions = data.versions;
                     this.total = data.total;
                     this.page = data.page;
                     if (!this.filterTouched) this.filter = data.filter;
                 }
             } catch (error) {
-                if (requestedFilter === this.filter && requestedPage === this.page) this.error = error?.msg || this.$L('加载失败');
+                if (current()) this.error = error?.msg || this.$L('加载失败');
             } finally {
                 this.loading = false;
                 const reloadRequested = this.reloadRequested;
@@ -109,13 +204,29 @@ export default {
 header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 10px; }
 .workbench-heading { min-width: 0; }
 h2 { font-size: 16px; line-height: 22px; }
-.workbench-heading p { margin: 3px 0 0; color: #888888; font-size: 12px; line-height: 18px; }
-.workbench-empty { display: flex; align-items: center; gap: 4px; margin-top: 8px; color: #888888; font-size: 13px; }
+.workbench-heading p { margin: 3px 0 0; color: #656d78; font-size: 12px; line-height: 18px; }
+.workbench-empty { display: flex; align-items: center; gap: 4px; margin-top: 8px; color: #656d78; font-size: 13px; }
 ul { list-style: none; max-height: 260px; overflow: auto; margin: 8px 0; padding: 0; }
 li { padding: 12px 0; border-top: 1px solid rgba(128,128,128,.15); }
-li span, li strong { margin-left: 12px; }
-li .review-label { display: inline-block; padding: 1px 7px; border-radius: 10px; color: #8a5a00; background: rgba(255, 193, 7, .14); font-size: 12px; }
-li p { margin: 6px 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.task-heading, .task-meta, .follow-note, .summary-actions { display: flex; align-items: center; gap: 5px 10px; }
+.task-meta, .follow-note { flex-wrap: wrap; margin-top: 5px; font-size: 12px; }
+.task-meta { color: #636b78; }
+.task-heading { justify-content: space-between; }
+.task-heading .ivu-btn { flex: none; }
+.task-link { min-width: 0; background: transparent; color: inherit; font-weight: 600; cursor: pointer; border: 0; text-align: left; overflow-wrap: anywhere; }
+.task-link:hover { text-decoration: underline; }
+.task-link:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.review-label { padding: 1px 7px; border-radius: 4px; color: #815300; background: rgba(255, 193, 7, .14); }
+.attention { font-weight: 600; color: #b43727; }
+li p { margin: 4px 0; overflow-wrap: anywhere; white-space: pre-wrap; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.follow-note p { min-width: 120px; flex: 1; }
 h3 { margin-top: 14px; font-size: 14px; }
-.task-link { background: transparent; color: #2d8cf0; cursor: pointer; border: 0; text-align: left; }
+.summary-actions { justify-content: flex-end; border-top: 1px solid rgba(128,128,128,.2); padding-top: 12px; }
+@media (max-width: 540px) {
+    .agent-workbench { padding: 12px 0 0; }
+    .workbench-tabs.ivu-radio-group { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+    .workbench-tabs .ivu-radio-wrapper { height: auto; min-height: 32px; padding: 4px; text-align: center; white-space: normal; border: 1px solid #c5c8ce; border-radius: 4px; }
+    .workbench-tabs .ivu-radio-wrapper-checked { border-color: currentColor; }
+    .task-heading .ivu-btn { min-height: 32px; }
+}
 </style>

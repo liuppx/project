@@ -25,6 +25,7 @@
 | 访问令牌管理、签名与审计 | [访问令牌协议 v1](../protocols/访问令牌协议-v1.md) |
 | 项目配置审批和 Agent 执行 | [自动化执行协议 v1](../protocols/项目自动化执行协议-v1.md)、[项目控制器](../../app/Http/Controllers/Api/ProjectAutomationController.php)、[执行控制器](../../app/Http/Controllers/Api/TaskAutomationController.php) |
 | 项目配置生成和安全失败关联 | [项目配置生成与失败诊断](./项目配置生成.md) |
+| 工作台、审核摘要、跟进与关卡 | [任务审核与跟进](./任务审核与跟进.md) |
 | 任务累计预算、领取能力、用量与停止回执 | [任务执行预算与观察](./任务执行预算与观察.md) |
 | GitHub、Tester 与 Deployer 结果 | [交付证据协议 v1](../protocols/项目交付证据协议-v1.md) |
 | 应用安装代理 | [运行时协议 v1](../protocols/智能体运行时协议-v1.md) |

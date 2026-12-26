@@ -7,7 +7,7 @@ Project 负责项目、任务、文件协作、成员权限和交付审核。本
 | 读者任务 | 推荐顺序 |
 | --- | --- |
 | 第一次了解 Project | [核心概念](./architecture/核心概念.md) → [系统架构](./architecture/系统架构.md) → [业务能力](./business/README.md) |
-| 使用 AI 协作并审核交付 | [仪表盘](./business/仪表盘.md) → [AI 协作交付](./business/AI协作交付.md) → [自动化执行协议](./protocols/项目自动化执行协议-v1.md) → [交付证据协议](./protocols/项目交付证据协议-v1.md) |
+| 使用 AI 协作并审核交付 | [仪表盘](./business/仪表盘.md) → [AI 协作交付](./business/AI协作交付.md) → [任务审核与跟进](./openapi/任务审核与跟进.md) → [自动化执行协议](./protocols/项目自动化执行协议-v1.md) → [交付证据协议](./protocols/项目交付证据协议-v1.md) |
 | 接入 Agent 或业务 API | [身份与授权](./identity/README.md) → [API 入口和契约](./openapi/README.md) → [外部系统集成](./integrations/README.md) |
 | 修改和验证代码 | [开发与验证](./development/README.md) → [自动化交付架构](./architecture/项目自动化交付.md) → [文档维护指南](./development/文档维护指南.md) |
 | 部署、升级或排查存储 | [运维入口](./operations/README.md) → [部署与升级](./operations/deployment/README.md) → [存储迁移](./operations/storage/README.md) |

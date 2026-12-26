@@ -1,0 +1,130 @@
+<?php
+
+namespace App\Module;
+
+use App\Exceptions\ApiException;
+use App\Models\ProjectAgentRun;
+use App\Models\ProjectFlowItem;
+use App\Models\ProjectLifecycleEvent;
+use App\Models\ProjectTask;
+use App\Models\ProjectTaskAutomation;
+use App\Models\ProjectTaskDeliveryGate;
+use App\Models\ProjectTaskUser;
+use App\Models\ProjectUser;
+use App\Models\User;
+
+/** The task, workbench and CLI use the same decision facts and permissions. */
+class TaskReview
+{
+    public static function visibleTo(ProjectTask $task, int $userId): bool
+    {
+        return (int) $task->visibility === 1
+            || ProjectTask::whereId($task->id)->matchesTaskDetailVisibility($userId)->exists();
+    }
+
+    public static function forView(int $taskId): ProjectTask
+    {
+        $task = ProjectTask::findForDepartmentView($taskId);
+        if (!self::visibleTo($task, User::userid())) {
+            throw new ApiException('无任务权限');
+        }
+        return $task;
+    }
+
+    public static function summary(ProjectTask $task, ProjectTaskAutomation $record, int $userId): array
+    {
+        $assessment = TaskDeliveryEvidence::assessment($record, $task);
+        $state = ProjectFlowItem::find($task->flow_item_id)?->workflow_key;
+        $policyEvent = ProjectLifecycleEvent::whereTaskId($task->id)->where('kind', 'task.policy')
+            ->where('task_revision', '<=', $record->revision)->latest('id')->first();
+        $run = ProjectAgentRun::whereTaskId($task->id)->where('task_revision', $record->revision)->latest('id')->first();
+        $role = $task->useridInTheProject($userId);
+        $open = !$task->complete_at && !$task->archived_at && !$task->project?->archived_at;
+        $manager = $open && $role && ($role === 2 || $task->useridInTheTask($userId) === 2);
+        $human = !TaskAutomation::isAgent();
+        $index = ProjectTaskDeliveryGate::whereTaskId($task->id)->get()->keyBy('kind');
+        $assigned = array_column($task->delivery_gates ?: [], 'reviewer_id');
+        $assigned[] = $record->follow_up_owner_id;
+        $members = ProjectUser::whereProjectId($task->project_id)->whereIn('userid', array_unique(array_filter($assigned)))
+            ->pluck('userid')->filter(fn ($id) => self::visibleTo($task, (int) $id))->flip();
+        $gates = [];
+        foreach ($task->delivery_gates ?: [] as $kind => $gate) {
+            $pending = $gate['status'] === 'pending' && $open;
+            $decide = $pending && $human && $role && ($role === 2 || (int) $gate['reviewer_id'] === $userId);
+            $blocker = TaskDeliveryGate::approvalBlocker($kind, $record, $state, $assessment['missing']);
+            $row = $index->get($kind);
+            $gates[$kind] = $gate + [
+                'can_approve' => $decide && !$blocker,
+                'can_reject' => $decide,
+                'needs_reassignment' => $pending && !$members->has($gate['reviewer_id']),
+                'blocker' => $pending ? $blocker : null,
+                'waiting_since' => $pending && !$blocker && $row?->actionable ? $row->updated_at?->toISOString() : null,
+            ];
+        }
+        $report = $run ? [
+            'run_id' => $run->id, 'status' => $run->status, 'summary' => $run->summary,
+            'client' => $run->identity['client'] ?? null, 'model' => $run->identity['model'] ?? null,
+            'reported_by' => $run->claimed_by, 'updated_at' => $run->updated_at?->toISOString(),
+            'expired' => in_array($run->status, TaskExecutionBudget::ACTIVE, true) && $run->expires_at->lte(now()),
+        ] : null;
+        $waiting = $record->paused || $record->next_review_at;
+        $followUp = TaskFollowUp::describe($record);
+        if ($followUp) {
+            $followUp['needs_reassignment'] = !$members->has($followUp['owner_id']);
+        }
+        $next = $open ? self::nextStep($task, $record, $followUp, $state, $gates, $assessment, $report) : null;
+        return $assessment + [
+            'task_id' => $task->id, 'project_id' => $task->project_id, 'goal' => $task->name,
+            'state' => $state, 'revision' => (int) $record->revision, 'paused' => $record->paused,
+            'acceptance' => $record->policy['acceptance'] ?? [],
+            'risk' => ['level' => $record->risk_level, 'previous' => $policyEvent?->payload['previous_risk_level'] ?? null,
+                'reason' => $policyEvent?->payload['reason'] ?? null, 'revision' => $policyEvent?->task_revision],
+            'repository' => $record->repository, 'head_sha' => $record->head_sha, 'pull_number' => $record->pull_number,
+            'environment' => isset($gates['deployment']) ? ($record->policy['deployment_environment'] ?? 'production') : null,
+            'gates' => $gates ?: (object) [], 'report' => $report,
+            'waiting_reason' => $waiting ? $record->waiting_reason : null,
+            'review_at' => ($record->follow_up_due_at ?? $record->next_review_at)?->toISOString(),
+            'next_step' => $next, 'follow_up' => $followUp, 'follow_up_version' => (int) $record->follow_up_version,
+            'permissions' => TaskFollowUp::permissions($record, $userId, $manager, $open && $role) + [
+                'configure_gates' => $human && $manager, 'manage' => $human && $manager,
+                'request' => $manager && !TaskAutomation::executionOnly() && !$record->paused && in_array($state, ['triage', 'ready', 'running'], true)
+                    && (!isset($gates['solution']) || $gates['solution']['status'] === 'approved'),
+            ],
+        ];
+    }
+
+    private static function nextStep(ProjectTask $task, ProjectTaskAutomation $record, ?array $followUp, ?string $state,
+        array $gates, array $assessment, ?array $report): ?array
+    {
+        if ($followUp && !$followUp['needs_reassignment']) {
+            return ['action' => $followUp['stale'] ? 'recheck_follow_up' : 'follow_up', 'owner_ids' => [$followUp['owner_id']]];
+        }
+        $action = match (true) {
+            (bool) $followUp => 'reassign',
+            $record->paused => 'check_pause',
+            in_array('rejected', array_column($gates, 'status'), true) => 'revise',
+            in_array(true, array_column($gates, 'needs_reassignment'), true) => 'reassign_reviewer',
+            in_array('unverified', array_column($assessment['evidence'], 'status'), true) => 'sync_github',
+            in_array('failed', array_column($assessment['evidence'], 'status'), true) => 'check_evidence',
+            $state === 'blocked' => 'unblock',
+            in_array($report['status'] ?? null, ['waiting', 'failed', 'expired'], true) || ($report['expired'] ?? false) => 'check_run',
+            default => null,
+        };
+        if (!$action) {
+            foreach (TaskDeliveryGate::KINDS as $kind => $_label) {
+                $gate = $gates[$kind] ?? null;
+                if ($gate && $gate['status'] === 'pending' && !$gate['blocker']) {
+                    return ['action' => 'review', 'kind' => $kind, 'owner_ids' => [(int) $gate['reviewer_id']]];
+                }
+            }
+            if (!$record->next_review_at && $state !== 'review') {
+                return null;
+            }
+            $action = 'check_waiting';
+        }
+        $owners = ProjectTaskUser::whereTaskId($task->id)->whereOwner(1)
+            ->whereIn('userid', ProjectUser::whereProjectId($task->project_id)->select('userid'))
+            ->orderBy('id')->pluck('userid')->map(fn ($id) => (int) $id)->all();
+        return ['action' => $action, 'owner_ids' => $owners ?: [(int) $task->project->userid]];
+    }
+}

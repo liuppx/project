@@ -2,7 +2,7 @@
 
 > 此文件由 `./cmd artisan doc:api-map` 生成，勿手改。
 
-接口总数：349
+接口总数：350
 
 ## 路由规则
 
@@ -190,6 +190,7 @@ API 使用动态路由（见 `routes/web.php`），URL 段映射为控制器方�
 | api/project/execution/one | TaskAutomationController::one() | get | 获取任务执行、证据与审计记录 |
 | api/project/execution/queue | TaskAutomationController::queue() | get | 获取项目待领取执行请求 |
 | api/project/execution/workbench | TaskAutomationController::workbench() | get | 获取需要处理的审核与执行事项 |
+| api/project/execution/followup | TaskAutomationController::followup() | post | 指派或处理任务跟进 |
 | api/project/execution/plan | TaskAutomationController::plan() | post | 更新任务自动生成的执行约定 |
 | api/project/execution/target | TaskAutomationController::target() | post | 关联目标提交与 PR |
 | api/project/execution/transition | TaskAutomationController::transition() | post | 按任务版本与证据推进工作状态 |

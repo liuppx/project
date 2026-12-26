@@ -167,7 +167,7 @@
                     @on-history="onHistory"
                     @on-blur="updateBlur('content', $event)"/>
                 <TaskAgentExecution ref="agentExecution" :task="taskDetail" :readonly="isDepartmentReadonly || !!taskDetail.archived_at" @managed="automationManaged = $event" @on-update="refreshAutomation"/>
-                <TaskDeliveryGates ref="deliveryGates" :managed="automationManaged" :task="taskDetail" :readonly="isDepartmentReadonly || !!taskDetail.archived_at" @on-update="getLogLists"/>
+                <TaskDeliveryGates v-if="automationManaged === false" ref="deliveryGates" :task="taskDetail" :readonly="isDepartmentReadonly || !!taskDetail.archived_at" @on-update="refreshAutomation"/>
                 <Form class="items" label-position="left" label-width="auto" @submit.native.prevent>
                     <FormItem v-if="getTag.length > 0 || tagForce">
                         <div class="item-label" slot="label">
@@ -634,7 +634,7 @@ export default {
     data() {
         return {
             ready: false,
-            automationManaged: false,
+            automationManaged: null,
 
             taskDetail: {},
             taskDialogWidth: $A.getStorageInt('task.dialogWidth', -1),
@@ -1630,13 +1630,13 @@ export default {
             });
         },
 
-        async refreshAutomation() {
+        async refreshAutomation(alreadyLoaded = false) {
             const taskId = this.taskDetail.id;
             try {
                 await this.$store.dispatch('getTaskOne', taskId);
                 if (taskId !== this.taskDetail.id) return;
                 await Promise.all([
-                    this.$refs.agentExecution?.load(),
+                    alreadyLoaded === true ? null : this.$refs.agentExecution?.load(),
                     this.$refs.deliveryGates?.loadGates(),
                 ]);
                 this.getLogLists();

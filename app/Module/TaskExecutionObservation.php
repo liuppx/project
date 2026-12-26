@@ -82,6 +82,7 @@ class TaskExecutionObservation
             if (in_array($run->status, TaskExecutionBudget::ACTIVE, true) && ($exhausted || $stopping)) {
                 TaskExecutionBudget::finish($run, 'cancelled');
                 $record->waiting_reason = $exhausted ? '执行预算已达到上限，请负责人处理' : '本机执行已停止，等待负责人处理';
+                $record->waiting_source = 'stop';
                 $record->next_review_at = now();
                 $record->save();
                 TaskAutomation::event($task, $exhausted ? 'run.budget_exhausted' : 'run.stopped', [

@@ -7,6 +7,7 @@ use App\Models\AbstractModel;
 use App\Models\ProjectDeliveryEvidence;
 use App\Models\ProjectFlowItem;
 use App\Models\ProjectTask;
+use App\Models\ProjectTaskAutomation;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
@@ -14,6 +15,46 @@ use Illuminate\Support\Str;
 
 class TaskDeliveryEvidence
 {
+    public const GITHUB_FAILURE = 'GitHub 证据核验失败，请检查集成配置并重新同步';
+
+    /** Evaluate exactly the latest observation per kind, independently of the history page. */
+    public static function assessment(ProjectTaskAutomation $record, ?ProjectTask $task = null): array
+    {
+        $latest = collect();
+        if ($record->head_sha) {
+            $ids = ProjectDeliveryEvidence::whereTaskId($record->task_id)->where('task_revision', $record->revision)
+                ->where('head_sha', $record->head_sha)->selectRaw('MAX(id)')->groupBy('kind');
+            $latest = ProjectDeliveryEvidence::whereIn('id', $ids)->get()->keyBy('kind');
+        }
+        $syncFailed = $record->head_sha && DB::table('project_evidence_syncs')
+            ->where('task_id', $record->task_id)->whereNotNull('last_error')->exists();
+        $evidence = $missing = [];
+        foreach (['pr', 'ci', 'tester', 'deployment'] as $kind) {
+            $required = !empty($record->policy['require_' . $kind]);
+            $item = $latest->get($kind);
+            if (!$required && !$item) {
+                continue;
+            }
+            $status = $item?->status ?? 'missing';
+            if ($syncFailed && in_array($kind, ['pr', 'ci'], true)) {
+                $status = 'unverified';
+            }
+            if ($kind === 'deployment' && $item) {
+                $task ??= ProjectTask::find($record->task_id);
+                $gate = $task?->delivery_gates['deployment'] ?? [];
+                if (($gate['status'] ?? null) !== 'approved' || (int) ($item->details['gate_revision'] ?? 0) !== (int) $gate['revision']) {
+                    $status = 'outdated';
+                }
+            }
+            $evidence[$kind] = ['required' => $required, 'status' => $status, 'source' => $item?->source,
+                'url' => $item?->url, 'received_at' => $item?->created_at?->toISOString()];
+            if ($required && $status !== 'passed') {
+                $missing[] = $kind;
+            }
+        }
+        return ['evidence' => $evidence, 'missing' => $missing];
+    }
+
     public static function receive(Request $request): array
     {
         $source = (string) $request->header('X-YY-Source');
@@ -159,12 +200,15 @@ class TaskDeliveryEvidence
             }
             DB::table('project_evidence_syncs')->where('task_id', $task->id)->update(['last_error' => null]);
             $record = TaskAutomation::current($task);
-            if ($record->waiting_reason === 'GitHub 证据核验失败，请检查集成配置并重新同步') {
+            if ($record->waiting_source === 'github' || ($record->waiting_source === null
+                && $record->waiting_reason === self::GITHUB_FAILURE)) {
+                $record->waiting_source = null;
                 $record->waiting_reason = null;
                 $record->next_review_at = null;
                 $record->save();
             }
             self::reconcile($task);
+            TaskDeliveryGate::syncIndex($task->refresh());
             return $result;
         });
     }

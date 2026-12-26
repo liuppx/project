@@ -1,0 +1,330 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Exceptions\ApiException;
+use App\Http\Controllers\Api\TaskAutomationController;
+use App\Models\AutomationToken;
+use App\Models\ProjectAgentRun;
+use App\Models\ProjectAutomationVersion;
+use App\Models\ProjectLifecycleEvent;
+use App\Models\ProjectTask;
+use App\Models\ProjectTaskDeliveryGate;
+use App\Models\User;
+use App\Module\TaskAgentExecution;
+use App\Module\TaskAutomation;
+use App\Module\TaskDeliveryGate;
+use App\Module\TaskFollowUp;
+use App\Module\TaskReview;
+use App\Services\RequestContext;
+use Illuminate\Support\Facades\DB;
+use Tests\Support\ProjectDeliveryDatabase;
+use Tests\TestCase;
+
+class TaskReviewTest extends TestCase
+{
+    use ProjectDeliveryDatabase;
+
+    private function task(): ProjectTask
+    {
+        $version = ProjectAutomationVersion::createInstance([
+            'project_id' => 1, 'base_version' => 0, 'created_by' => 1, 'status' => 'applied',
+            'configuration' => ['repository' => 'yeying-community/project', 'acceptance' => ['通过隔离回归']],
+            'provenance' => ['source' => 'test'],
+        ]);
+        $version->save();
+        DB::table('projects')->where('id', 1)->update(['automation_config_id' => $version->id]);
+        DB::table('project_flow_items')->where('id', 1)->update(['workflow_key' => 'triage']);
+        DB::table('project_flow_items')->where('id', 2)->update(['workflow_key' => 'acceptance']);
+        $task = ProjectTask::findOrFail(1);
+        TaskAutomation::initialize($task);
+        return $task->fresh();
+    }
+
+    private function workbench(int $user = 2, string $filter = 'waiting', int $page = 1): array
+    {
+        RequestContext::save('auth', User::fillInstance(['userid' => $user]));
+        request()->replace(['filter' => $filter, 'page' => $page]);
+        return (new TaskAutomationController)->workbench()['data'];
+    }
+
+    private function followUp(): array
+    {
+        return ['action' => 'set', 'owner_id' => 3, 'reason' => '等待测试环境', 'next_action' => '核验部署',
+            'resume_when' => '健康检查通过', 'review_at' => now()->addHour()->setTimezone('Asia/Shanghai')->toIso8601String()];
+    }
+
+    private function denied(callable $action, string $message): void
+    {
+        try {
+            $action();
+            $this->fail('The operation must be rejected.');
+        } catch (ApiException $exception) {
+            $this->assertStringContainsString($message, $exception->getMessage());
+        }
+    }
+
+    public function test_assignment_does_not_override_visibility_or_membership_and_wait_time_is_stable(): void
+    {
+        $task = $this->task();
+        TaskDeliveryGate::configure($task, 2, 'solution', 3, 0);
+        $row = $this->workbench(3, 'auto');
+        $this->assertSame('review', $row['filter']);
+        $this->assertSame(['solution'], $row['items'][0]['reviews']);
+        $since = $row['items'][0]['waiting_since'];
+        $this->assertNotEmpty($since);
+        $this->travel(4)->minutes();
+        TaskDeliveryGate::syncIndex($task->fresh());
+        $this->assertSame($since, $this->workbench(3, 'review')['items'][0]['waiting_since']);
+        DB::table('project_tasks')->where('id', 1)->update(['visibility' => 3]);
+        $this->assertSame(0, $this->workbench(3, 'all')['total']);
+        $summary = TaskReview::summary($task->fresh(), TaskAutomation::current($task), 2);
+        $this->assertTrue($summary['gates']['solution']['needs_reassignment']);
+        $this->assertSame(['action' => 'reassign_reviewer', 'owner_ids' => [2]], $summary['next_step']);
+        $this->denied(fn () => TaskDeliveryGate::decide($task, 3, 'solution', 1, 'approved', '已核对'), '无任务权限');
+        DB::table('project_task_visibility_users')->insert(['task_id' => 1, 'userid' => 3]);
+        $this->assertSame(1, $this->workbench(3, 'review')['total']);
+        DB::table('project_users')->where('userid', 3)->delete();
+        $this->assertSame(0, $this->workbench(3, 'all')['total']);
+        $this->assertTrue($this->workbench(2, 'waiting')['items'][0]['reviewer_left']);
+        TaskDeliveryGate::configure($task, 2, 'solution', 2, 1);
+        $this->assertSame(0, $this->workbench(2, 'waiting')['total']);
+        $this->assertSame(['action' => 'review', 'kind' => 'solution', 'owner_ids' => [2]],
+            TaskReview::summary($task->fresh(), TaskAutomation::current($task), 2)['next_step']);
+    }
+
+    public function test_revisions_are_not_waiting_items_and_old_runs_do_not_leak_into_current_status(): void
+    {
+        $task = $this->task();
+        ProjectAgentRun::createInstance(['project_id' => 1, 'task_id' => 1, 'task_revision' => 1, 'requested_by' => 2,
+            'status' => 'failed', 'summary' => '旧报告', 'capabilities' => [], 'expires_at' => now()->addHour()])->save();
+        $this->assertSame(1, $this->workbench()['total']);
+        TaskAutomation::plan($task, ['risk_level' => 'high', 'reason' => '影响账户'], 1);
+        $this->assertSame(0, $this->workbench()['total']);
+        $this->assertNull($this->workbench(2, 'all')['items'][0]['run']);
+        $review = TaskReview::summary($task->fresh(), TaskAutomation::current($task), 1);
+        $this->assertSame('medium', $review['risk']['previous']);
+        $this->assertSame('high', $review['risk']['level']);
+        $this->assertNull($review['report']);
+        $this->assertTrue($review['gates']['solution']['can_approve']);
+        $this->assertFalse($review['gates']['acceptance']['can_approve']);
+        TaskDeliveryGate::decide($task, 1, 'solution', 1, 'rejected', '需要补回滚步骤');
+        $this->assertSame(['solution'], $this->workbench()['items'][0]['rejected']);
+        $this->assertSame(0, $this->workbench(1, 'review')['total']);
+        TaskDeliveryGate::configure($task, 2, 'solution', 1, 2);
+        $this->assertSame(0, $this->workbench()['total']);
+        DB::table('project_flow_items')->where('id', 1)->update(['workflow_key' => 'blocked']);
+        $this->assertSame(1, $this->workbench()['total']);
+    }
+
+    public function test_follow_up_is_versioned_and_resolution_never_resumes_a_task(): void
+    {
+        $task = $this->task();
+        $result = TaskFollowUp::change($task, 2, 1, 0, $this->followUp());
+        $this->assertSame(1, $result['version']);
+        $this->assertSame(1, TaskAutomation::current($task)->revision);
+        $this->assertSame(1, $this->workbench(3)['total']);
+        $this->denied(fn () => TaskFollowUp::change($task, 2, 1, 0, $this->followUp()), '跟进已更新');
+        TaskAgentExecution::pause($task, 1, true, '人工核对');
+        $this->travel(2)->hours();
+        $review = TaskReview::summary($task->fresh(), TaskAutomation::current($task), 3);
+        $this->assertTrue($review['follow_up']['stale']);
+        $this->assertTrue($review['follow_up']['overdue']);
+        $this->assertTrue($review['permissions']['resolve_follow_up']);
+        $this->assertFalse($review['permissions']['set_follow_up']);
+        $resolve = ['action' => 'resolve', 'result' => '健康检查通过'];
+        $this->denied(fn () => TaskFollowUp::change($task, 3, 1, 1, $resolve), '任务版本');
+        $resolved = TaskFollowUp::change($task, 3, 2, 1, $resolve);
+        $this->assertSame(2, $resolved['version']);
+        $this->assertNull($resolved['follow_up']);
+        $this->assertTrue(TaskAutomation::current($task)->paused);
+        $this->assertSame(0, $this->workbench(3)['total']);
+        $this->assertSame(1, $this->workbench()['total']);
+        $this->assertSame(0, ProjectAgentRun::count());
+        $event = ProjectLifecycleEvent::where('kind', 'followup.resolved')->sole();
+        $this->assertSame('健康检查通过', $event->payload['result']);
+        $this->assertSame(3, $event->actor_id);
+    }
+
+    public function test_follow_up_enforces_permissions_deadline_and_visibility_before_writing(): void
+    {
+        $task = $this->task();
+        foreach (['2026-02-30T08:00:00Z', 'tomorrow', now()->subHour()->toISOString(), now()->addDay()->toDateTimeString()] as $invalid) {
+            $this->denied(fn () => TaskFollowUp::change($task, 2, 1, 0, ['review_at' => $invalid] + $this->followUp()), '复查时间');
+        }
+        $this->denied(fn () => TaskFollowUp::change($task, 3, 1, 0, $this->followUp()), '负责人');
+        $this->denied(fn () => TaskFollowUp::change($task, 2, 1, 0, ['owner_id' => 99] + $this->followUp()), '可查看');
+        $this->denied(fn () => TaskFollowUp::change($task, 2, 1, 0, ['resume_when' => ' '] + $this->followUp()), '跟进');
+        $this->denied(fn () => TaskFollowUp::change($task, 2, 1, 0, ['paused' => false] + $this->followUp()), '跟进');
+        DB::table('project_tasks')->where('id', 1)->update(['visibility' => 3]);
+        $this->denied(fn () => TaskFollowUp::change($task, 2, 1, 0, $this->followUp()), '可查看');
+        $this->denied(fn () => TaskDeliveryGate::configure($task, 2, 'solution', 3, 0), '可查看');
+        $this->assertSame(0, TaskAutomation::current($task)->follow_up_version);
+        request()->attributes->set('automation_token', AutomationToken::fillInstance(['id' => 8, 'userid' => 2, 'project_ids' => [1]]));
+        TaskFollowUp::change($task, 2, 1, 0, ['owner_id' => 1] + $this->followUp());
+        $this->denied(fn () => TaskFollowUp::change($task, 2, 1, 1, ['action' => 'resolve', 'result' => '已处理']), '实际审核人');
+        $this->assertFalse(TaskReview::summary($task->fresh(), TaskAutomation::current($task), 2)['permissions']['resolve_follow_up']);
+    }
+
+    public function test_workbench_prioritizes_overdue_then_risk_before_paginating_and_deduplicates(): void
+    {
+        $task = $this->task();
+        for ($id = 1; $id <= 52; $id++) {
+            if ($id > 1) {
+                DB::table('project_tasks')->insert(['id' => $id, 'project_id' => 1, 'flow_item_id' => 1]);
+                DB::table('project_task_users')->insert(['task_id' => $id, 'userid' => 2]);
+                $task = ProjectTask::findOrFail($id);
+                TaskAutomation::initialize($task);
+            }
+            TaskDeliveryGate::configure($task, 2, 'solution', 2, 0);
+        }
+        DB::table('project_task_automations')->where('task_id', 51)->update(['risk_level' => 'high']);
+        DB::table('project_task_automations')->where('task_id', 52)->update(['next_review_at' => now()->subDay()]);
+        $first = $this->workbench(2, 'review');
+        $this->assertSame(52, $first['total']);
+        $this->assertSame([52, 51], collect($first['items'])->pluck('task.id')->take(2)->all());
+        $this->assertTrue($first['items'][0]['overdue']);
+        $second = $this->workbench(2, 'review', 2);
+        $this->assertCount(2, $second['items']);
+        $this->assertCount(52, collect($first['items'])->concat($second['items'])->pluck('task.id')->unique());
+    }
+
+    public function test_deployment_requires_a_target_and_decision_history_binds_the_task_revision(): void
+    {
+        $task = $this->task();
+        TaskAutomation::plan($task, ['require_deployment' => true, 'reason' => '审核生产变更'], 1);
+        $this->denied(fn () => TaskDeliveryGate::decide($task, 1, 'deployment', 1, 'approved', '通过'), '目标提交');
+        TaskAutomation::target($task, 2, str_repeat('a', 40), 14);
+        TaskDeliveryGate::decide($task, 1, 'deployment', 2, 'approved', '已核对环境');
+        $event = ProjectLifecycleEvent::where('kind', 'gate.decided')->sole();
+        $this->assertSame(3, $event->payload['task_revision']);
+        $this->assertSame(str_repeat('a', 40), $event->payload['head_sha']);
+        $this->assertSame(14, $event->payload['pull_number']);
+        $this->assertSame('production', $event->payload['environment']);
+        $this->assertFalse(ProjectTaskDeliveryGate::where('kind', 'deployment')->sole()->actionable);
+    }
+
+    public function test_compact_view_omits_history_and_finds_latest_required_evidence_beyond_thirty_items(): void
+    {
+        $task = $this->task();
+        TaskAutomation::target($task, 1, str_repeat('b', 40), 15);
+        $evidence = ['project_id' => 1, 'task_id' => 1, 'task_revision' => 2, 'head_sha' => str_repeat('b', 40),
+            'status' => 'passed', 'source' => 'github', 'kind' => 'pr', 'details' => '{}', 'url' => 'https://github.com/example/a/pull/15'];
+        DB::table('project_delivery_evidences')->insert($evidence);
+        for ($i = 0; $i < 31; $i++) {
+            DB::table('project_delivery_evidences')->insert(['kind' => 'ci'] + $evidence);
+        }
+        DB::table('project_delivery_evidences')->insert(['kind' => 'ci', 'status' => 'failed'] + $evidence);
+        DB::table('project_delivery_evidences')->insert(['kind' => 'ci', 'task_revision' => 1] + $evidence);
+        request()->replace(['task_id' => 1, 'view' => 'review']);
+        $data = (new TaskAutomationController)->one()['data'];
+        $this->assertSame(['server_time', 'review', 'budget'], array_keys($data));
+        $this->assertSame('passed', $data['review']['evidence']['pr']['status']);
+        $this->assertSame('failed', $data['review']['evidence']['ci']['status']);
+        $this->assertSame(['ci'], $data['review']['missing']);
+        $this->assertSame(['ci'], TaskAutomation::missingEvidence(TaskAutomation::current($task)));
+        $this->assertSame('check_evidence', $data['review']['next_step']['action']);
+        $this->assertSame([2], $data['review']['next_step']['owner_ids']);
+        $this->assertSame('ci', $this->workbench()['items'][0]['failed_evidence']);
+        DB::table('project_delivery_evidences')->insert(['kind' => 'ci'] + $evidence);
+        $this->assertSame(0, $this->workbench()['total']);
+        request()->replace(['task_id' => 1, 'view' => 'review']);
+        DB::table('project_tasks')->where('id', 1)->update(['visibility' => 3]);
+        RequestContext::save('auth', User::fillInstance(['userid' => 3]));
+        $this->denied(fn () => (new TaskAutomationController)->one(), '无任务权限');
+    }
+
+    public function test_follow_up_controller_requires_versions_and_cannot_overwrite_a_human_decision_with_a_token(): void
+    {
+        $task = $this->task();
+        $input = ['task_id' => 1, 'revision' => 1, 'change' => $this->followUp()];
+        request()->replace($input);
+        $this->denied(fn () => (new TaskAutomationController)->followup(), '跟进版本');
+        request()->replace($input + ['follow_up_version' => 0]);
+        $this->assertSame(1, (new TaskAutomationController)->followup()['data']['version']);
+        request()->attributes->set('automation_token', AutomationToken::fillInstance(['id' => 8, 'userid' => 2, 'project_ids' => [1]]));
+        $this->denied(fn () => TaskFollowUp::change($task, 2, 1, 1, $this->followUp()), '人工跟进');
+        $this->denied(fn () => (new TaskAutomationController)->workbench(), '请指定项目');
+        $this->assertSame(1, ProjectLifecycleEvent::where('kind', 'followup.set')->count());
+    }
+
+    public function test_agent_scope_has_no_human_or_project_write_permissions_in_review(): void
+    {
+        $task = $this->task();
+        request()->attributes->set('automation_token', AutomationToken::fillInstance([
+            'id' => 9, 'userid' => 2, 'project_ids' => [1], 'scopes' => [AutomationToken::SCOPE_AGENT_EXECUTION],
+        ]));
+        $summary = TaskReview::summary($task, TaskAutomation::current($task), 2);
+        $this->assertSame([], array_filter($summary['permissions']));
+        $this->assertFalse($summary['gates']['acceptance']['can_reject']);
+        $this->assertFalse($summary['gates']['acceptance']['can_approve']);
+    }
+
+    public function test_replaced_deployment_authorization_does_not_keep_a_previous_failure_in_the_inbox(): void
+    {
+        $task = $this->task();
+        TaskAutomation::plan($task, ['require_deployment' => true, 'reason' => '发布前确认'], 1);
+        TaskAutomation::target($task, 2, str_repeat('a', 40), 42);
+        TaskDeliveryGate::decide($task, 1, 'deployment', 2, 'approved', '已核对环境');
+        DB::table('project_delivery_evidences')->insert([
+            'project_id' => 1, 'task_id' => 1, 'task_revision' => 3, 'head_sha' => str_repeat('a', 40),
+            'source' => 'deployer', 'kind' => 'deployment', 'status' => 'failed',
+            'details' => json_encode(['gate_revision' => 3]), 'url' => 'https://example.test/deploy/42',
+        ]);
+        $this->assertSame('deployment', $this->workbench()['items'][0]['failed_evidence']);
+        TaskDeliveryGate::configure($task, 2, 'deployment', 1, 3);
+        $this->assertSame(0, $this->workbench()['total']);
+        TaskDeliveryGate::decide($task, 1, 'deployment', 4, 'approved', '核对新的部署授权');
+        $this->assertSame(0, $this->workbench()['total']);
+        $this->assertSame('outdated', TaskReview::summary($task->fresh(), TaskAutomation::current($task), 2)['evidence']['deployment']['status']);
+    }
+
+    public function test_an_unverified_pull_remains_visible_even_when_a_run_clears_the_general_wait(): void
+    {
+        $task = $this->task();
+        TaskAutomation::target($task, 1, str_repeat('d', 40), 43);
+        DB::table('project_evidence_syncs')->where('task_id', 1)->update(['last_error' => 'GitHub 证据核验失败，请检查集成配置并重新同步']);
+        DB::table('project_delivery_evidences')->insert([
+            'project_id' => 1, 'task_id' => 1, 'task_revision' => 2, 'head_sha' => str_repeat('d', 40),
+            'source' => 'github', 'kind' => 'ci', 'status' => 'failed',
+            'details' => '{}', 'url' => 'https://github.com/example/test/pull/43',
+        ]);
+        $item = $this->workbench()['items'][0];
+        $this->assertNull($item['failed_evidence']);
+        $this->assertStringContainsString('GitHub', $item['waiting_reason']);
+        $this->assertSame('sync_github', TaskReview::summary($task->fresh(), TaskAutomation::current($task), 2)['next_step']['action']);
+        DB::table('project_delivery_evidences')->where('task_id', 1)->update(['status' => 'passed']);
+        $this->assertSame(1, $this->workbench()['total']);
+        DB::table('project_evidence_syncs')->where('task_id', 1)->update(['last_error' => null]);
+        $this->assertSame(0, $this->workbench()['total']);
+    }
+
+    public function test_new_revision_also_invalidates_legacy_gates_on_an_automated_task(): void
+    {
+        TaskDeliveryGate::configure(ProjectTask::find(1), 2, 'deployment', 1, 0);
+        $task = $this->task();
+        $this->assertSame(1, $task->delivery_gates['deployment']['revision']);
+        TaskAutomation::target($task, 1, str_repeat('c', 40), 14);
+        $this->assertSame(2, $task->fresh()->delivery_gates['deployment']['revision']);
+        $this->denied(fn () => TaskDeliveryGate::decide($task, 1, 'deployment', 1, 'approved', '旧窗口'), '关卡已更新');
+    }
+
+    public function test_a_task_edit_increments_gate_revision_only_once(): void
+    {
+        $task = $this->task();
+        $task->updateTask(['name' => '目标已调整']);
+        $this->assertSame(2, TaskAutomation::current($task)->revision);
+        $this->assertSame(2, $task->fresh()->delivery_gates['acceptance']['revision']);
+    }
+
+    public function test_removed_follow_up_owner_loses_inbox_visibility_and_manager_sees_reassignment(): void
+    {
+        $task = $this->task();
+        TaskFollowUp::change($task, 2, 1, 0, $this->followUp());
+        DB::table('project_users')->where('userid', 3)->delete();
+        $this->assertSame(0, $this->workbench(3, 'all')['total']);
+        $review = TaskReview::summary($task, TaskAutomation::current($task), 2);
+        $this->assertTrue($review['follow_up']['needs_reassignment']);
+        $this->assertSame(['action' => 'reassign', 'owner_ids' => [2]], $review['next_step']);
+    }
+}

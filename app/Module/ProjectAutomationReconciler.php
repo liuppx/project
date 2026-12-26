@@ -86,13 +86,14 @@ class ProjectAutomationReconciler
                 }
                 $updated = $owned()->where('generation', $job->generation)->update([
                     'next_at' => now()->addSeconds(min(3600, 60 * (2 ** $attempts))),
-                    'attempts' => $attempts, 'last_error' => 'GitHub 证据核验失败，请检查集成配置并重新同步', 'updated_at' => now(),
+                    'attempts' => $attempts, 'last_error' => TaskDeliveryEvidence::GITHUB_FAILURE, 'updated_at' => now(),
                 ]);
                 if ($updated) {
                     $current->updateInstance([
-                        'waiting_reason' => 'GitHub 证据核验失败，请检查集成配置并重新同步', 'next_review_at' => now()->addHour(),
+                        'waiting_source' => 'github', 'waiting_reason' => TaskDeliveryEvidence::GITHUB_FAILURE, 'next_review_at' => now()->addHour(),
                     ]);
                     $current->save();
+                    TaskDeliveryGate::syncIndex($task);
                 }
             });
             // Do not log exception messages, which can contain remote response bodies or credentials.

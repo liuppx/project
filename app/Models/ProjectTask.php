@@ -717,12 +717,15 @@ class ProjectTask extends AbstractModel
                 && $this->content?->getContentInfo()['content'] !== $data['content'];
             $nameChanged = Arr::exists($data, 'name') && $this->name !== $data['name'];
             if ($contentChanged || $nameChanged) {
-                \App\Module\TaskAutomation::contentChanged($this);
+                $managed = \App\Module\TaskAutomation::contentChanged($this);
                 if ($this->complete_at && $this->delivery_gates) {
                     throw new ApiException('请先重新打开任务再修改已验收内容');
                 }
-                $kinds = $nameChanged ? array_keys(TaskDeliveryGate::KINDS) : ['deployment', 'acceptance'];
-                TaskDeliveryGate::invalidate($this, $kinds);
+                // Managed revisions already invalidate every gate in contentChanged().
+                if (!$managed) {
+                    $kinds = $nameChanged ? array_keys(TaskDeliveryGate::KINDS) : ['deployment', 'acceptance'];
+                    TaskDeliveryGate::invalidate($this, $kinds);
+                }
             }
             // 主任务
             $mainTask = $this->parent_id > 0 ? self::find($this->parent_id) : null;
@@ -1198,11 +1201,8 @@ class ProjectTask extends AbstractModel
                 }
             }
             $this->save();
-            if (isset($flowData) && \App\Models\ProjectTaskAutomation::whereTaskId($this->id)->exists()) {
-                \App\Module\TaskAutomation::event($this, 'task.state', [
-                    'before' => $flowData['flow_item_id'], 'after' => $this->flow_item_id,
-                    'workflow_key' => ProjectFlowItem::find($this->flow_item_id)?->workflow_key,
-                ]);
+            if (isset($flowData)) {
+                \App\Module\TaskAutomation::stateChanged($this, (int) $flowData['flow_item_id']);
             }
         });
         return true;
