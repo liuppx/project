@@ -7,7 +7,7 @@
 
 # ONLYOFFICE 升级手册
 
-适用范围为 Project 文件柜和外部 ONLYOFFICE Docs 社区版。2026-12-27 已完成本地 Warehouse S3 联调和两条回退演练，具体版本、测试环境和限制见[本地验证记录](../../../tests/playwright-results/2026-12-27/onlyoffice/README.md)。生产切换待评审。若 Project 实际入口的构建号和计划升级的容器不同，应先查清网关、服务归属和共享范围，暂停原地升级。
+本手册适用于 Project 文件柜和外部 ONLYOFFICE Docs 社区版。2026-12-27 生产入口已切换到 `10.0.0-169`，原 `9.4.0-129` 服务已停止。签名转换与三类文档的浏览器只读预览通过。生产环境的编辑回写尚待首笔真实保存复核。详见[生产切换记录](../../../tests/playwright-results/2026-12-27/onlyoffice/evidence.md#生产切换)和[本地编辑、协作与回退演练](../../../tests/playwright-results/2026-12-27/onlyoffice/README.md)。
 
 ## 版本与部署边界
 
@@ -48,12 +48,18 @@ S3_URL=
 
 1. 从 Project 的 `/api/system/setting` 取得 `office_public_api_url`，在浏览器确认实际加载的脚本、编辑器框架和 WebSocket 主机。比较脚本中的 `_dc` 构建号、网关命中的上游、容器端口和 `dpkg-query -W onlyoffice-documentserver`。脚本含启动时生成的缓存后缀，跨实例摘要可能不同。仅构建号相同也不能证明流量进入了指定容器。
 2. 查清域名代理、隧道、缓存和所有接入系统，核对是否共用签名密钥。若实际入口提供 9.4 而目录中的容器提供 8.2，先找到 9.4 的维护者和可回退入口。可选择升级真实上游，或为 Project 单独提供 10.0 新入口。未经核对不得停掉共享服务。
-3. 先等待包含本次回写修复及独立密钥支持的 Project 变更合并，再按[生产升级手册](./生产升级手册.md)发布 Project。本次 Office 改动没有新增数据库迁移，跨多个 Project 版本时仍要检查整个发布范围。部署后核对 `OnlyOffice` 处理模块、`office_jwt_secret` 配置和最终回调签名校验已存在，并在旧入口保持兼容时做一次真实编辑。若 `OFFICE_JWT_SECRET` 为空，旧接入仍用 `APP_KEY` 原文签发编辑器配置，回调沿用原有用户授权。该兼容模式不提供新增的最终保存签名校验。先在隔离 Project 配置专用 JWT 密钥，使用 AMD64 候选实例跑完真实编辑、回调及历史验收。生产切换期间要暂停新编辑会话，并等旧实例中的编辑者全部关闭且最终回写成功，再把生产 Project 的 `OFFICE_JWT_SECRET` 切换为已验收候选实例使用的 `ONLYOFFICE_JWT_SECRET`，同时切换文档服务上游。`APP_KEY` 保持不变。恢复时一并恢复原 Nginx 上游和 Project 的兼容配置，旧 9.4 密钥仍由 `APP_KEY` 提供。
+3. 按[生产升级手册](./生产升级手册.md)确认 Project 已发布含回写修复和独立密钥支持的版本。本次 Office 改动没有新增数据库迁移，跨多个 Project 版本时仍要检查整个发布范围。部署后核对 `OnlyOffice` 处理模块、`office_jwt_secret` 配置和最终回调签名校验已存在，并在旧入口保持兼容时做一次真实编辑。若 `OFFICE_JWT_SECRET` 为空，旧接入仍用 `APP_KEY` 原文签发编辑器配置，回调沿用原有用户授权。该兼容模式不提供新增的最终保存签名校验。先在隔离 Project 配置专用 JWT 密钥，使用 AMD64 候选实例跑完真实编辑、回调及历史验收。生产切换期间要暂停新编辑会话，并等旧实例中的编辑者全部关闭且最终回写成功，再把生产 Project 的 `OFFICE_JWT_SECRET` 切换为已验收候选实例使用的 `ONLYOFFICE_JWT_SECRET`，同时切换文档服务上游。`APP_KEY` 保持不变。恢复时一并恢复原 Nginx 上游和 Project 的兼容配置，本次 9.4 回退配置使用原有的兼容模式。
 4. 在另一目录按 Deployer 说明生成独立配置。新实例使用不同的 Compose 项目名、回环端口和新卷，例如 `onlyoffice-v10` 与 `127.0.0.1:18089`。单独生成 32 字节随机密钥并妥善保管，禁止使用公开模板示例或复制 Project 的应用密钥。不要因 Office 升级轮换 `APP_KEY`。更换疑似已公开的旧凭据应单独安排，旧值不能用于对外回退。
 5. 使用隔离 Project、测试数据库和独立 Warehouse 前缀预演新入口。测量冷启动时间、内存峰值、磁盘余量，核对字体、中文排版、自定义证书和插件。9.4 和 10.0 的 PowerPoint 首次打开曾因 `ColorPaletteExt.js` 先于 `BaseView` 初始化而间歇失败。Deployer 已为核验过的两个版本明确声明依赖。用 `./status.sh` 检查安装包、编辑器构建号、原版备份、JS 和 gzip，再用全新浏览器上下文重复编辑和历史预览。详见[兼容修复与还原步骤](https://github.com/yeying-community/deployer/tree/main/middleware/onlyoffice#powerpoint-依赖兼容)。
 6. 记录旧部署配置、证书和密钥的受控引用、镜像摘要、容器及挂载清单。准备可恢复的 Project 数据库和 Local 文件或 S3 对象版本，保持文件元数据和对象在同一恢复点。验证备份可读、目标磁盘足够，演练实际恢复。日志仅保留去掉查询参数的路径、状态、耗时和文件编号。
 
 官方镜像可能在 `/healthcheck` 首次返回 `true` 后生成字体并重启文档进程。网关应在 `./start.sh` 与 `./status.sh` 全部成功后才引入流量。Docker 的健康状态不会自动拦截已发布的端口。使用 Nginx 同源入口时，确保 `location ^~ /office/` 优先于静态资源正则，Project 的脚本和样式返回正确的 MIME 类型。
+
+### 独立域名的网关检查
+
+- 在文档服务域名的反向代理中使用 HTTP/1.1，显式传递 `Upgrade` 和 `Connection`。连接头映射参考 [Deployer 的 Nginx 示例](https://github.com/yeying-community/deployer/tree/main/middleware/onlyoffice#project-接入)。独立域名传递实际主机名，同源部署才附加外部路径前缀。
+- 先执行 `nginx -t`，再重载并打开一份空白模板。检查脚本构建号、浏览器的 `onDocumentReady`、文档连接的 HTTP 101 和接收帧。轮询也能打开页面，单看页面无法判断 WebSocket 是否工作。
+- 文档缓存链接可能含签名。访问日志使用去除查询参数的 `$uri`，避免记录完整请求行、Referer、签名和请求体。转发给服务的请求仍须保留原始参数。
 
 ## 排空、备份和切换
 
@@ -63,6 +69,8 @@ S3_URL=
 4. 旧容器停止后冷备所有挂载并核验校验和。实测 8.2 有 Data、日志、缓存和 PostgreSQL 14 四个命名卷，另有 RabbitMQ、Redis 和自定义字体三个匿名卷，其他部署按实际清单补齐。保留旧容器、原卷和镜像，隔离恢复时使用另一组卷、容器名和端口。10.0 社区版运行模式使用内存，新实例使用 Data、日志、缓存和自定义字体四个新卷。只迁移已核验的自定义资源，禁止直接挂载旧数据库、队列及活动缓存。
 5. 配套切换浏览器入口、下载根地址、回调地址与专用签名密钥，重新加载所有 Project 长驻进程。新旧服务禁止同时写同一文档。独立入口可只切 Project 的指向，避免影响其他租户。同源反代按 Deployer 中的配置保留外部前缀、升级头及长连接。清理旧版脚本缓存，要求关闭旧标签页后重新进入。
 6. 仅向验收账号开放新会话。检查下表后再逐步开放，保留原入口和恢复点。观察首批真实保存、失败回调、接口耗时、WebSocket 断连、容器重启和资源占用，出现下述中止条件立即暂停新会话。
+
+日常部署入口若使用符号链接，切换后从该入口运行 `./status.sh`，核对 `docker compose ps -q onlyoffice` 与网关上游对应的容器 ID。旧 Compose 目录保留原项目名或显式指定旧项目名，检查 `docker compose ps -a` 仍能定位已停止的原容器。回退时重新核对目录、网关和签名配置三者，单独变更目录链接不会切换流量。
 
 ## 验收与回退
 
