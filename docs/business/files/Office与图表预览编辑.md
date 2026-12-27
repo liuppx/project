@@ -17,7 +17,7 @@ Project 文件中心支持常见文件预览。Word、Excel 和 PowerPoint 文�
 
 多人协作时，请等待最后一位编辑者关闭文档。Project 在收到最终保存回调（`status=2`）并成功写入存储后新增历史版本。编辑器同步完成或点击保存时发出的中间通知不会单独生成 Project 版本。需要确认文件已经保存时，核对最新历史记录、重新打开或下载文件检查实际内容。历史预览为只读。
 
-浏览器支持独立的文档服务域名和同源 `/office/` 两种入口。文档服务还要能读取 Project 的文件和发送回调，Project 要能下载编辑结果。配置、专用签名密钥、就绪判断与故障恢复见 [ONLYOFFICE 升级手册](../../operations/deployment/ONLYOFFICE升级手册.md)。
+浏览器支持独立文档服务域名和同源 `/office/` 两种入口。应用配置、签名和回写检查见 [Project 接入 ONLYOFFICE](../../integrations/ONLYOFFICE接入.md)。
 
 ## PlantUML 图表
 

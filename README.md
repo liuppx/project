@@ -81,7 +81,7 @@ Start with the [documentation index](./docs/README.md) and [key concepts](./docs
 
 ## Deployment and Operations
 
-See the [deployment guide](./docs/operations/deployment/部署手册.md) and [ONLYOFFICE upgrade and rollback guide](./docs/operations/deployment/ONLYOFFICE升级手册.md) for production operations. Both are maintained in Chinese.
+See the [Project deployment guide](./docs/operations/deployment/部署手册.md) and [ONLYOFFICE integration settings](./docs/integrations/ONLYOFFICE接入.md). For Document Server installation, upgrades and rollback, see [Deployer’s ONLYOFFICE directory](https://github.com/yeying-community/deployer/tree/main/middleware/onlyoffice). These guides are in Chinese.
 
 ## License
 

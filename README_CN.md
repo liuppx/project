@@ -106,7 +106,7 @@ public/manifest.json
 
 ## 生产部署和运维
 
-维护生产环境请阅读[部署手册](./docs/operations/deployment/部署手册.md)。外部文档服务的接入、验收和回退见 [ONLYOFFICE 升级手册](./docs/operations/deployment/ONLYOFFICE升级手册.md)。
+维护 Project 请阅读[部署手册](./docs/operations/deployment/部署手册.md)和 [ONLYOFFICE 接入说明](./docs/integrations/ONLYOFFICE接入.md)。文档服务的部署、升级和回退见 [Deployer 的 ONLYOFFICE 目录](https://github.com/yeying-community/deployer/tree/main/middleware/onlyoffice)。
 
 ## License
 

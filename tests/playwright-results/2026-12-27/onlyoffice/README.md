@@ -7,7 +7,7 @@
 
 # ONLYOFFICE 与 Warehouse 本地联调记录
 
-生产已切至 10.0。请先区分[生产切换与未验证项](./evidence.md#生产切换)和下方的本地测试。
+生产环境验证范围见[只读接入检查](./evidence.md#生产只读接入检查)。下方的编辑和写入结果来自本地隔离环境。
 
 记录 Project ONLYOFFICE 变更集 `09a6f03`、ONLYOFFICE Document Server、Warehouse S3 和 Tester 的隔离本地结果。生产环境及其数据没有参与本轮验收。
 
@@ -17,8 +17,8 @@
 | --- | --- |
 | Project | PHP 8.4.15、MySQL 8.4.10、Redis 7.2.6，隔离测试数据库 |
 | Warehouse | PostgreSQL 16 临时目录、短期账号和临时凭据。最终完整通过时使用的 S3 二进制为 `58c0d8ace55d` |
-| Document Server | 官方 10.0.0.1 镜像摘要 `sha256:ca17889f10b11141cc6441836aebdd2835cf3e1b49681b2fd6e155c94b7850b3`，内含 `10.0.0-169`，ARM64 |
-| 旧版演练 | 单独的 8.2.3-6 及 9.4.0-129 镜像副本，测试使用独立网络、卷、端口、数据库和 Warehouse 前缀 |
+| Document Server | `10.0.0-169`，ARM64 |
+| 版本兼容 | 使用 8.2.3-6 和 9.4.0-129 独立副本验证已保存文档的跨版本读取 |
 | 前端 | 复用已有 manifest 和静态构建，没有启动 Project 开发服务器或执行生产构建 |
 
 测试通过 Warehouse 的现有管理 API 为每轮随机的 `services/project/e2e-*` 路径签发 S3 凭据。它只注入隔离 Project 服务进程。浏览器没有 Warehouse 密钥，Document Server 只请求 Project 的文件接口和回调。套件开始前通过 Project 自己的 S3 客户端执行 PUT、HEAD、GET、LIST 和 DELETE。关闭编辑器后，从 Project 独立下载并解析 Office OOXML，再逐项核对 Warehouse 对象、Project 历史版本、大小和 SHA-256。
@@ -38,11 +38,8 @@
 | 重复回调 | 重投同一会话和内容没有重复创建 Project 历史记录 |
 | PDF 转换 | 10.0 转换 DOCX 成功，约 71 KB 单页 PDF 含测试标记和中文 |
 | Tester 源码模式 | 启动 8 个隔离服务，实际 S3 探针通过，浏览器用例 4/4 通过，随后回收临时账号、数据库、容器和状态 |
-| Deployer 生命周期 | 在临时 10.0 实例中验证容器重启、健康、默认修复、关闭、重新开启和只读状态核验。Data 卷原版备份未变 |
 | Project 质量门禁 | PHPStan 无错误，PHPUnit 362 项通过及 1,630 assertions，语言检查通过，ESLint 0 error 和 109 个警告 |
 | Tester 质量门禁 | pyenv Python 3.12.13 源码管理测试 74 项通过，TypeScript、Office spec Prettier 和 ESLint 检查通过 |
-
-修复脚本只接受审阅过的 9.4.0-129 和 10.0.0-169 文件摘要，并把原版 JS 与 gzip 备份保存在各自 Document Server Data 卷的私有目录。遇到未识别构建或文件时会停止启动。重启本机 10.0 前后私下保存的两份恢复文档 SHA-256 一致。本地原始 8.2 容器、原 Data 卷和原始备份均未改动。
 
 - [Word 编辑后重开](./PJ-OFFICE-001.png)
 - [Excel 编辑后重开](./PJ-OFFICE-002.png)
@@ -58,4 +55,4 @@
 
 - [Project #77](https://github.com/yeying-community/project/pull/77) 和 [Project #78](https://github.com/yeying-community/project/pull/78) 已合并。生产 Project 服务已发布至 `0.0.52`（`0da9b58`）。
 - [Deployer #216](https://github.com/yeying-community/deployer/pull/216) 和 [Tester #114](https://github.com/yeying-community/tester/pull/114) 已合并，分别提供独立 Compose 部署和隔离环境的四项在线文档用例。
-- 切换检查与恢复流程见 [ONLYOFFICE 升级手册](../../../../docs/operations/deployment/ONLYOFFICE升级手册.md)。
+- [Project 接入说明](../../../../docs/integrations/ONLYOFFICE接入.md)列出文件回写检查项。文档服务的运维记录见 [Deployer](https://github.com/yeying-community/deployer/tree/main/middleware/onlyoffice)。

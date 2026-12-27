@@ -10,7 +10,8 @@ Project 负责项目、任务、文件协作、成员权限和交付审核。本
 | 使用 AI 协作并审核交付 | [仪表盘](./business/仪表盘.md) → [AI 协作交付](./business/AI协作交付.md) → [任务审核与跟进](./openapi/任务审核与跟进.md) → [自动化执行协议](./protocols/项目自动化执行协议-v1.md) → [交付证据协议](./protocols/项目交付证据协议-v1.md) |
 | 接入 Agent 或业务 API | [身份与授权](./identity/README.md) → [API 入口和契约](./openapi/README.md) → [外部系统集成](./integrations/README.md) |
 | 修改和验证代码 | [开发与验证](./development/README.md) → [自动化交付架构](./architecture/项目自动化交付.md) → [文档维护指南](./development/文档维护指南.md) |
-| 部署、升级或排查存储 | [运维入口](./operations/README.md) → [部署与升级](./operations/deployment/README.md) → [文档服务升级](./operations/deployment/ONLYOFFICE升级手册.md) → [存储迁移](./operations/storage/README.md) |
+| 部署、升级或排查存储 | [运维入口](./operations/README.md) → [部署与升级](./operations/deployment/README.md) → [存储迁移](./operations/storage/README.md) |
+| 接入在线文档 | [Project 接入与回写验证](./integrations/ONLYOFFICE接入.md) · [Deployer 文档服务部署与升级](https://github.com/yeying-community/deployer/tree/main/middleware/onlyoffice) |
 | 评审后续演进 | [提案及实施状态](./proposals/README.md)，结合对应当前正文核对差异 |
 
 ## 目录职责
@@ -20,7 +21,7 @@ Project 负责项目、任务、文件协作、成员权限和交付审核。本
 | [architecture/](./architecture/README.md) | 核心概念、当前系统边界、数据结构与自动化实现 |
 | [business/](./business/README.md) | 项目协作、任务交付与文件等业务行为 |
 | [identity/](./identity/README.md) | 登录、身份认证及访问授权的阅读入口 |
-| [integrations/](./integrations/README.md) | Agent Runtime、AI 助手、GitHub、Tester、Deployer 和 PlantUML 的连接关系 |
+| [integrations/](./integrations/README.md) | Agent Runtime、AI 助手、GitHub、Tester、Deployer、ONLYOFFICE 和 PlantUML 的连接关系 |
 | [openapi/](./openapi/README.md) | HTTP API 的查找方式、公共约定和已有契约入口，目前没有覆盖全部接口的 OpenAPI 文件 |
 | [operations/](./operations/README.md) | 运行配置、部署、升级、恢复、存储迁移与工程脚本 |
 | [protocols/](./protocols/README.md) | 访问令牌、运行时、存储、执行与证据的版本化协议 |
