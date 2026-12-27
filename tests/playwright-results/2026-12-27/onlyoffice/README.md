@@ -73,3 +73,5 @@
 | Project | [#77](https://github.com/yeying-community/project/pull/77) | 开放，检查通过，无待处理反馈 | `09a6f0303cbed2f7f599a757b3b19ae2ed5af9c6` |
 | Deployer | [#216](https://github.com/yeying-community/deployer/pull/216) | 开放，检查状态未知，无待处理反馈 | `1155e1c3767ad0e8dc7631a5740657d3ed2eda8e` |
 | Tester | [#114](https://github.com/yeying-community/tester/pull/114) | 开放，检查状态未知，无待处理反馈 | `69c8732b463dc30b7d1fff1d3d04ade48f2e8f12` |
+
+2026-12-27 17:46（+08:00）复核时，Deployer #216（17:19 合并）、Tester #114（17:31 合并）和 Project #77（17:41 合并）均已合并。生产 Project 代码检查仍未发现 #77 的 Office 能力，表示其发布部署尚未完成。本次后续记录更新已作为 [Project PR #78](https://github.com/yeying-community/project/pull/78) 提交，当时检查仍在运行。
