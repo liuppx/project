@@ -8,6 +8,8 @@ Laravel 13 (LaravelS/Swoole, PHP 8.4) + Vue 2 (Vite) + Electron。开源任务/�
 
 - `./cmd artisan ...` / `./cmd composer ...` / `./cmd php ...` — PHP 相关命令
 
+本机 Python 由 pyenv 管理。执行 Python 脚本或测试时，使用 `pyenv exec python3 --version` 核对一次所选版本，然后以 `pyenv exec python3 ...` 启动后续命令。当前 pyenv 版本满足项目要求时直接继续，不回退到系统 Python，也不重复安装或排查解释器。容器或部署脚本明确指定解释器的场景按对应运行环境配置执行。
+
 ### AI 不要主动执行的命令
 
 以下命令仅由用户人工触发，AI 不要主动跑——包括"任务完成后 sanity check"、"看下能不能编译"等场景：

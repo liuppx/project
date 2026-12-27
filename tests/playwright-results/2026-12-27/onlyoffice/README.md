@@ -2,12 +2,12 @@
 状态: 验证记录
 负责人: 项目维护组
 最后验证: 2026-12-27
-适用版本: Project main 7453fcd91a1b
+适用版本: Project ONLYOFFICE 变更集 09a6f03
 ---
 
 # ONLYOFFICE 与 Warehouse 本地联调记录
 
-记录 Project `7453fcd91a1b`、ONLYOFFICE Document Server、Warehouse S3 和 Tester 的隔离本地结果。生产环境及其数据没有参与本轮验收。
+记录 Project ONLYOFFICE 变更集 `09a6f03`、ONLYOFFICE Document Server、Warehouse S3 和 Tester 的隔离本地结果。生产环境及其数据没有参与本轮验收。
 
 ## 验证边界
 
@@ -38,7 +38,7 @@
 | Tester 源码模式 | 启动 8 个隔离服务，实际 S3 探针通过，浏览器用例 4/4 通过，随后回收临时账号、数据库、容器和状态 |
 | Deployer 生命周期 | 在临时 10.0 实例中验证容器重启、健康、默认修复、关闭、重新开启和只读状态核验。Data 卷原版备份未变 |
 | Project 质量门禁 | PHPStan 无错误，PHPUnit 362 项通过及 1,630 assertions，语言检查通过，ESLint 0 error 和 109 个警告 |
-| Tester 质量门禁 | Python 源码管理测试 74 项通过，TypeScript、Office spec Prettier 和 ESLint 检查通过 |
+| Tester 质量门禁 | pyenv Python 3.12.13 源码管理测试 74 项通过，TypeScript、Office spec Prettier 和 ESLint 检查通过 |
 
 修复脚本只接受审阅过的 9.4.0-129 和 10.0.0-169 文件摘要，并把原版 JS 与 gzip 备份保存在各自 Document Server Data 卷的私有目录。遇到未识别构建或文件时会停止启动。重启本机 10.0 前后私下保存的两份恢复文档 SHA-256 一致。本地原始 8.2 容器、原 Data 卷和原始备份均未改动。
 
@@ -60,4 +60,10 @@
 
 下一步由 Warehouse 维护者单独核对本机开发环境的旧凭据状态，保持本机 S3 数据不变。生产 S3 的只读访问已通过检查。生产 Office 升级仍需先确认 9.4 入口的实际主机和维护者，并核对它是否与停机 Compose 目标有关。满足后，按[生产升级手册](../../../../docs/operations/deployment/ONLYOFFICE升级手册.md)评估候选服务、升级窗口和回退演练。
 
-本地代码仍在 Project、Tester 和 Deployer 当前 `main` 工作区，未提交、未创建分支、未发布 PR。
+相关变更已在各自个人仓库的 `main` 分支提交，并创建了社区 PR。下表是 2026-12-27 的只读状态快照，后续状态以 GitHub 页面为准。
+
+| 仓库 | 社区 PR | 当时状态 | 相关实现提交 |
+| --- | --- | --- | --- |
+| Project | [#77](https://github.com/yeying-community/project/pull/77) | 开放，检查通过，无待处理反馈 | `09a6f0303cbed2f7f599a757b3b19ae2ed5af9c6` |
+| Deployer | [#216](https://github.com/yeying-community/deployer/pull/216) | 开放，检查状态未知，无待处理反馈 | `1155e1c3767ad0e8dc7631a5740657d3ed2eda8e` |
+| Tester | [#114](https://github.com/yeying-community/tester/pull/114) | 开放，检查状态未知，无待处理反馈 | `69c8732b463dc30b7d1fff1d3d04ade48f2e8f12` |

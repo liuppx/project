@@ -23,7 +23,7 @@
 - `npm run check:lang`：通过。
 - `./cmd artisan doc:api-map`：已重新生成 API 对照。
 - Project PHPUnit：362 passed，1,630 assertions。
-- Tester 源码模式 Python：74 passed。
+- Tester 源码模式 Python 3.12.13（pyenv）：74 passed。
 - Tester TypeScript：通过。
 - Office spec Prettier 和 ESLint：通过。
 
