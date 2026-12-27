@@ -294,7 +294,7 @@ class Ihttp
      * 下载并校验 Office Open XML 文件（docx/xlsx/pptx）。
      * 返回结构化结果，失败时保证不会留下目标文件。
      */
-    public static function downloadOffice(string $url, string $fileFile): array
+    public static function downloadOffice(string $url, string $fileFile, ?string $type = null): array
     {
         $result = ['ok' => false, 'status' => 0, 'size' => 0, 'error' => ''];
         if ($url === '') {
@@ -322,12 +322,12 @@ class Ihttp
         }
         curl_setopt_array($ch, [
             CURLOPT_FILE => $handle,
-            CURLOPT_FOLLOWLOCATION => true,
+            CURLOPT_FOLLOWLOCATION => false,
             CURLOPT_CONNECTTIMEOUT => 30,
             CURLOPT_TIMEOUT => 120,
             CURLOPT_FAILONERROR => false,
-            CURLOPT_SSL_VERIFYPEER => false,
-            CURLOPT_SSL_VERIFYHOST => 0,
+            CURLOPT_SSL_VERIFYPEER => true,
+            CURLOPT_SSL_VERIFYHOST => 2,
         ]);
         $ok = curl_exec($ch);
         $result['status'] = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
@@ -337,23 +337,15 @@ class Ihttp
 
         $result['size'] = (int)(@filesize($fileFile) ?: 0);
         if ($ok === false || $curlError !== '') {
-            $result['error'] = 'http request failed: ' . ($curlError ?: 'unknown error');
+            $result['error'] = 'http request failed';
         } elseif ($result['status'] < 200 || $result['status'] >= 300) {
             $result['error'] = 'unexpected http status';
         } elseif ($result['size'] < 100) {
             $result['error'] = 'file is empty or too small';
+        } elseif (!OnlyOffice::validArchive($fileFile, $type)) {
+            $result['error'] = 'invalid office archive';
         } else {
-            $zip = new \ZipArchive();
-            $opened = $zip->open($fileFile, \ZipArchive::CHECKCONS);
-            $valid = $opened === true
-                && $zip->locateName('[Content_Types].xml') !== false
-                && $zip->test(\ZipArchive::CHECKCONS) === true;
-            $zip->close();
-            if (!$valid) {
-                $result['error'] = 'invalid office archive';
-            } else {
-                $result['ok'] = true;
-            }
+            $result['ok'] = true;
         }
 
         if (!$result['ok']) {

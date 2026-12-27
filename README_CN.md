@@ -106,7 +106,7 @@ public/manifest.json
 
 ## 生产部署和运维
 
-生产部署、运维和升级细节统一维护在中文文档：[docs/operations/deployment/部署手册.md](./docs/operations/deployment/部署手册.md)。
+维护生产环境请阅读[部署手册](./docs/operations/deployment/部署手册.md)。外部文档服务的接入、验收和回退见 [ONLYOFFICE 升级手册](./docs/operations/deployment/ONLYOFFICE升级手册.md)。
 
 ## License
 

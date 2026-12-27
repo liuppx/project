@@ -36,7 +36,7 @@ PHP 8.4 is not installed. Run these commands first:
 EOF
     exit 1
   fi
-  if ! php -m | grep -qi '^swoole$'; then
+  if ! php -r 'exit((int) !extension_loaded("swoole"));'; then
     cat >&2 <<EOF
 PHP Swoole extension is not installed. Run:
   sudo "$root_dir/scripts/ubuntu-deps.sh" --install
@@ -44,7 +44,6 @@ EOF
     exit 1
   fi
   [[ -f "$root_dir/vendor/autoload.php" ]] || { echo "Missing vendor/autoload.php. Run scripts/install.sh first." >&2; exit 1; }
-  php -r 'exit((int) !extension_loaded("swoole"));' || { echo "PHP Swoole extension is required." >&2; exit 1; }
 }
 
 run_pending_migrations() {
@@ -63,8 +62,15 @@ is_running() {
   kill -0 "$pid" 2>/dev/null || return 1
   # A stale PID can be reused by an unrelated system process (for example
   # watchdogd). Verify that the recorded process is this LaravelS instance.
-  [[ -r "/proc/$pid/cmdline" ]] || return 1
-  tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q 'laravels'
+  # Linux exposes the full command line through /proc. macOS has no /proc, so
+  # use its wide ps output as the equivalent check for local development.
+  if [[ -r "/proc/$pid/cmdline" ]]; then
+    grep -aq 'laravels' "/proc/$pid/cmdline"
+    return
+  fi
+  local command_line
+  command_line="$(ps -ww -p "$pid" -o command= 2>/dev/null)" || return 1
+  [[ "$command_line" == *" $root_dir/bin/laravels start"* ]]
 }
 
 validate_stop_timeouts() {

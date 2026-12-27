@@ -348,7 +348,7 @@ API 使用动态路由（见 `routes/web.php`），URL 段映射为控制器方�
 | api/file/content | content() | get | 获取文件内容 |
 | api/file/content/save | content__save() | get | 保存文件内容 |
 | api/file/office/token | office__token() | get | 获取token |
-| api/file/content/office | content__office() | get | 保存文件内容（office） |
+| api/file/content/office | content__office() | post | 保存文件内容（office） |
 | api/file/content/upload | content__upload() | get | 保存文件内容（上传文件） |
 | api/file/content/history | content__history() | get | 获取内容历史 |
 | api/file/content/restore | content__restore() | get | 恢复文件历史 |

@@ -81,7 +81,7 @@ Start with the [documentation index](./docs/README.md) and [key concepts](./docs
 
 ## Deployment and Operations
 
-Production deployment, operations and upgrade details are maintained in Chinese at [docs/operations/deployment/部署手册.md](./docs/operations/deployment/部署手册.md).
+See the [deployment guide](./docs/operations/deployment/部署手册.md) and [ONLYOFFICE upgrade and rollback guide](./docs/operations/deployment/ONLYOFFICE升级手册.md) for production operations. Both are maintained in Chinese.
 
 ## License
 

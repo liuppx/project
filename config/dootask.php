@@ -61,6 +61,7 @@ return [
     // For host-run local development with a standalone Document Server, use
     // http://127.0.0.1:18088/web-apps/apps/api/documents/api.js.
     'office_enabled' => env('OFFICE_ENABLED'),
+    'office_jwt_secret' => env('OFFICE_JWT_SECRET', ''),
     'office_public_api_url' => env('OFFICE_PUBLIC_API_URL', ''),
 
     // Internal API base URL used by OnlyOffice Document Server to read and save Project files.

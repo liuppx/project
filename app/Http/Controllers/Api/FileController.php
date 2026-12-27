@@ -17,7 +17,7 @@ use App\Module\Apps;
 use App\Module\Down;
 use App\Module\Lock;
 use App\Module\Timer;
-use App\Module\Ihttp;
+use App\Module\OnlyOffice;
 use App\Module\Manticore\ManticoreFile;
 use App\Services\PersistentStorage;
 use Response;
@@ -731,7 +731,7 @@ class FileController extends AbstractController
      * @apiGroup file
      * @apiName office__token
      *
-     * @apiParam {array} config
+     * @apiParam {array} config 编辑器初始化配置，须含 document、editorConfig，不接受回调字段 status、payload
      *
      * @apiSuccess {Number} ret     返回状态码（1正确、0错误）
      * @apiSuccess {String} msg     返回信息（错误描述）
@@ -742,29 +742,31 @@ class FileController extends AbstractController
         Apps::isOfficeAvailableThrow();
         //
         $config = Request::input('config');
-        if (!is_array($config)) {
+        if (!is_array($config) || !is_array($config['document'] ?? null) || !is_array($config['editorConfig'] ?? null)
+            || isset($config['status']) || isset($config['payload'])) {
             return Base::retError('参数错误');
         }
-        $config = $this->applyOfficeInternalApiBase($config);
-        $token = \Firebase\JWT\JWT::encode($config, config('app.key') ,'HS256');
+        $token = OnlyOffice::editorToken($this->applyOfficeInternalApiBase($config));
         return Base::retSuccess('成功', [
             'token' => $token
         ]);
     }
 
     /**
-     * @api {get} api/file/content/office 保存文件内容（office）
+     * @api {post} api/file/content/office 保存文件内容（office）
      *
-     * @apiDescription 需要token身份
+     * @apiDescription ONLYOFFICE 回调。需要可编辑该文件的 Project 用户身份，配置专用密钥后校验最终保存签名。
      * @apiVersion 1.0.0
      * @apiGroup file
      * @apiName content__office
      *
-     * @apiParam {Number} id            文件ID
+     * @apiParam {Number} id 文件ID
+     * @apiParam {Number} status 文档状态，2 表示关闭后的最终保存
+     * @apiParam {String} [key] 最终保存时的文档会话标识
+     * @apiParam {String} [url] 最终保存时的下载地址
+     * @apiParam {String} [token] 文档服务签名，也支持 Authorization Bearer
      *
-     * @apiSuccess {Number} ret     返回状态码（1正确、0错误）
-     * @apiSuccess {String} msg     返回信息（错误描述）
-     * @apiSuccess {Object} data    返回数据
+     * @apiSuccess {Number} error ONLYOFFICE 协议，0 表示已处理，1 表示拒绝保存
      */
     public function content__office()
     {
@@ -774,50 +776,25 @@ class FileController extends AbstractController
         //
         $id = intval(Request::input('id'));
         $status = intval(Request::input('status'));
+        $file = File::permissionFind($id, $user, 1);
+        if ($status !== 2) {
+            return ['error' => 0];
+        }
+
         $key = Request::input('key');
         $url = Request::input('url');
-        //
-        $file = File::permissionFind($id, $user, 1);
-        //
-        if ($status === 2) {
-            $parse = parse_url($url);
-            $query = isset($parse['query']) ? '?' . $parse['query'] : '';
-            $from = $this->officeInternalDocumentUrl($parse, $query);
-            $path = 'uploads/file/' . $file->type . '/' . date("Ym") . '/' . $file->id . '/' . $key;
-            $save = storage_path('app/tmp/office-content/' . bin2hex(random_bytes(16)));
-            Base::makeDir(dirname($save));
-            $res = Ihttp::downloadOffice($from, $save);
-            if ($res['ok']) {
-                PersistentStorage::putFile($path, $save);
-                $content = FileContent::createInstance([
-                    'fid' => $file->id,
-                    'content' => [
-                        'from' => $from,
-                        'url' => $path,
-                    ],
-                    'text' => '',
-                    'size' => filesize($save),
-                    'userid' => $user->userid,
-                ]);
-                $content->save();
-                //
-                $file->size = $content->size;
-                $file->updated_at = Carbon::now();
-                $file->save();
-                $file->pushMsg('update', $file);
-            } else {
-                $parsedFrom = parse_url($from);
-                \Log::error('OnlyOffice document download rejected', [
-                    'file_id' => $file->id,
-                    'status' => $res['status'],
-                    'size' => $res['size'],
-                    'error' => $res['error'],
-                    'url' => ($parsedFrom['scheme'] ?? '') . '://' . ($parsedFrom['host'] ?? '') . ($parsedFrom['path'] ?? ''),
-                ]);
-            }
-            @unlink($save);
+        $token = Request::input('token') ?: Request::bearerToken();
+        if (!is_string($key) || !is_string($url)
+            || !OnlyOffice::validSaveToken(is_string($token) ? $token : '', $key, $url, $id)) {
+            return ['error' => 1];
         }
-        return ['error' => 0];
+        $parse = parse_url($url);
+        if (empty($parse['path']) || !str_starts_with($parse['path'], '/')) {
+            return ['error' => 1];
+        }
+        $query = isset($parse['query']) ? '?' . $parse['query'] : '';
+        $from = $this->officeInternalDocumentUrl($parse, $query);
+        return ['error' => OnlyOffice::save($file, $user->userid, $key, $from) ? 0 : 1];
     }
 
     private function applyOfficeInternalApiBase(array $config): array
