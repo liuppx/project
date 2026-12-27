@@ -81,8 +81,13 @@ class TaskAutomationController extends AbstractController
     public function target()
     {
         $task = $this->editableTask();
+        $report = Request::input('reported_run_id');
+        if (Request::has('reported_run_id') && (!is_int($report) || $report < 1
+            || !is_int(Request::input('pull_number')) || Request::input('pull_number') < 1)) {
+            throw new ApiException('请提供有效的运行编号和 PR 编号');
+        }
         return Base::retSuccess('保存成功', TaskAutomation::target($task, (int) Request::input('revision'),
-            (string) Request::input('head_sha'), (int) Request::input('pull_number')));
+            (string) Request::input('head_sha'), (int) Request::input('pull_number'), $report));
     }
 
     /** @api {post} api/project/execution/transition 按任务版本与证据推进工作状态 */

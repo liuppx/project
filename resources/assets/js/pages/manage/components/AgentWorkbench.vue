@@ -100,7 +100,8 @@ export default {
         riskName(risk) { return {low: this.$L('低风险'), medium: this.$L('中风险'), high: this.$L('高风险')}[risk] || risk; },
         evidenceName(kind) { return {pr: this.$L('PR 合并'), ci: 'CI', tester: 'Tester', deployment: this.$L('部署观察')}[kind] || kind; },
         reason(item) {
-            return 'waiting_reason' in item ? item.waiting_reason : item.automation.waiting_reason;
+            const reason = 'waiting_reason' in item ? item.waiting_reason : item.automation.waiting_reason;
+            return reason && item.run?.status === 'succeeded' && !item.review_at ? this.$L(reason) : reason;
         },
         waitDuration(start) {
             const minutes = Math.max(0, Math.floor(((this.serverTime || Date.now()) - new Date(start).getTime()) / 60000));

@@ -30,18 +30,22 @@
             · {{$L('报告费用')}} {{cost}} · {{$L('未经账单核验')}}
         </p>
         <TaskFollowUp :review="review" :readonly="readonly" @on-update="$emit('on-update')"/>
+        <TaskDeliveryTarget v-if="review.next_step?.action === 'link_target' && review.permissions.manage && review.report"
+                            :key="[review.task_id, review.revision, review.report.run_id].join('-')"
+                            :review="review" :readonly="readonly" @on-update="$emit('on-update')"/>
         <TaskDeliveryGates v-if="Object.keys(review.gates).length" :task="task" :review="review"
                            :readonly="readonly" @on-update="$emit('on-update')"/>
     </section>
 </template>
 <script>
 import TaskDeliveryGates from './TaskDeliveryGates.vue';
+import TaskDeliveryTarget from './TaskDeliveryTarget.vue';
 import TaskEvidence from './TaskEvidence.vue';
 import TaskFollowUp from './TaskFollowUp.vue';
 
 export default {
     name: 'TaskReviewSummary',
-    components: {TaskDeliveryGates, TaskEvidence, TaskFollowUp},
+    components: {TaskDeliveryGates, TaskDeliveryTarget, TaskEvidence, TaskFollowUp},
     props: {review: {type: Object, required: true}, budget: Object, readonly: Boolean, standalone: Boolean},
     computed: {
         task() { return {id: this.review.task_id, project_id: this.review.project_id, name: this.review.goal}; },

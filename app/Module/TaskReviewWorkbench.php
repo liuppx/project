@@ -55,6 +55,16 @@ class TaskReviewWorkbench
             $expired = $run && $run->expires_at->lte(now()) && in_array($run->status, TaskExecutionBudget::ACTIVE, true);
             $state = $record->workflow_key;
             $since = $record->waiting_since;
+            $reason = $record->paused || $record->next_review_at ? $record->waiting_reason
+                : ($record->verification_error !== null || $record->verification_stale ? TaskDeliveryEvidence::GITHUB_FAILURE : null);
+            // A report is a handoff, not an incident. Never persist it over a real hold.
+            if ($state === 'running' && $run?->status === 'succeeded' && !$record->paused && !$due
+                && !$reason && !$record->failed_evidence && !$record->missing_check_count && !$record->reviewer_left
+                && $indexed->isEmpty() && !self::hasOpenReview($task, $record)) {
+                $reason = TaskReview::needsTarget($record)
+                    ? '请关联 PR 和目标提交'
+                    : '请核对交付证据和验收条件';
+            }
             $record->makeHidden(['run_id', 'workflow_key', 'waiting_since', 'failed_evidence', 'missing_check_count',
                 'reviewer_left', 'verification_error', 'verification_stale']);
             // Do not invoke task file/message/child count accessors for each row.
@@ -67,12 +77,22 @@ class TaskReviewWorkbench
                 'reviewer_left' => (bool) $record->reviewer_left,
                 'review_at' => $due?->toISOString(), 'overdue' => $due && $due->lte(now()),
                 'waiting_since' => $since ? Carbon::parse($since)->toISOString() : null,
-                'waiting_reason' => $record->paused || $record->next_review_at ? $record->waiting_reason
-                    : ($record->verification_error !== null || $record->verification_stale ? TaskDeliveryEvidence::GITHUB_FAILURE : null),
+                'waiting_reason' => $reason,
             ];
         });
         return ['versions' => ProjectAutomation::pendingReviews($userId, $projectId), 'items' => $items->filter()->values(),
             'total' => $total, 'page' => $page, 'last_page' => $lastPage, 'filter' => $filter, 'server_time' => now()->toISOString()];
+    }
+
+    /** The page index includes only the viewer's approvals. A different reviewer may be next. */
+    private static function hasOpenReview(ProjectTask $task, ProjectTaskAutomation $record): bool
+    {
+        foreach ($task->delivery_gates ?: [] as $kind => $gate) {
+            if ($gate['status'] === 'pending' && !TaskDeliveryGate::approvalBlocker($kind, $record, 'running', [])) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** The durable index cannot change on its own when the scheduled worker stops. */
@@ -187,6 +207,7 @@ class TaskReviewWorkbench
                     ->orWhereExists(self::failedEvidence()->selectRaw('1'))
                     ->orWhereExists(self::missingChecks()->selectRaw('1'))
                     ->orWhereExists(self::departedReviewer())
+                    ->orWhere(fn ($handoff) => $handoff->where('flow.workflow_key', 'running')->where('run.status', 'succeeded'))
                     ->orWhereIn('run.status', ['waiting', 'failed', 'expired'])
                     ->orWhere(fn ($expired) => $expired->whereIn('run.status', TaskExecutionBudget::ACTIVE)->where('run.expires_at', '<=', now()));
             }),
@@ -202,7 +223,7 @@ class TaskReviewWorkbench
         $query->selectSub(self::missingChecks()->select('observation.details->missing_count')->limit(1), 'missing_check_count');
         $query->selectSub(self::departedReviewer()->limit(1), 'reviewer_left');
         $query->selectSub(self::staleTasks()->whereColumn('linked.task_id', 'project_task_automations.task_id'), 'verification_stale');
-        $columns = $filter === 'review' ? ['assigned.since'] : ['follow_up_started_at', 'returned.since', 'run.updated_at', 'project_task_automations.updated_at'];
+        $columns = $filter === 'review' ? ['assigned.since'] : ['follow_up_started_at', 'returned.since', 'run.finished_at', 'run.updated_at', 'project_task_automations.updated_at'];
         if ($filter === 'all') {
             array_unshift($columns, 'assigned.since');
         }

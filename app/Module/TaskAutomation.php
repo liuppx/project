@@ -223,20 +223,33 @@ class TaskAutomation
         return $record;
     }
 
-    public static function target(ProjectTask $task, int $revision, string $sha, int $pullNumber): ProjectTaskAutomation
+    public static function target(ProjectTask $task, int $revision, string $sha, int $pullNumber, ?int $reportedRunId = null): ProjectTaskAutomation
     {
-        return AbstractModel::transaction(function () use ($task, $revision, $sha, $pullNumber) {
+        return AbstractModel::transaction(function () use ($task, $revision, $sha, $pullNumber, $reportedRunId) {
             $task = ProjectTask::whereId($task->id)->lockForUpdate()->firstOrFail();
             $record = self::current($task, $revision);
             self::assertWritable($task);
-            if (!preg_match('/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/D', $sha) || $pullNumber < 0 || !$record->repository || $task->complete_at || $task->archived_at) {
+            // A retry can supersede a report without changing the task revision.
+            if ($reportedRunId !== null) {
+                $review = TaskReview::summary($task, $record, User::userid());
+                if ($reportedRunId < 1 || $pullNumber < 1 || ($review['report']['run_id'] ?? null) !== $reportedRunId
+                    || ($review['next_step']['action'] ?? null) !== 'link_target') {
+                    throw new ApiException('交付信息已变化，请刷新后重新核对执行报告');
+                }
+            }
+            if (!preg_match('/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/D', $sha) || $pullNumber < 0 || $pullNumber > 4294967295
+                || !$record->repository || $task->complete_at || $task->archived_at) {
                 throw new ApiException('请提供有效的目标提交和 PR');
             }
             if ($record->head_sha !== $sha || (int) $record->pull_number !== $pullNumber) {
                 $record->head_sha = $sha;
                 $record->pull_number = $pullNumber ?: null;
                 self::invalidate($task, $record, '交付版本已变更', true);
-                self::event($task, 'task.target', ['head_sha' => $sha, 'pull_number' => $pullNumber]);
+                $payload = ['head_sha' => $sha, 'pull_number' => $pullNumber];
+                if ($reportedRunId !== null) {
+                    $payload['reported_run_id'] = $reportedRunId;
+                }
+                self::event($task, 'task.target', $payload);
             }
             return $record->fresh();
         });

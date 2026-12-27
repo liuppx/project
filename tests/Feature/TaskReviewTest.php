@@ -54,6 +54,107 @@ class TaskReviewTest extends TestCase
             'resume_when' => '健康检查通过', 'review_at' => now()->addHour()->setTimezone('Asia/Shanghai')->toIso8601String()];
     }
 
+    private function successfulRun(): ProjectAgentRun
+    {
+        DB::table('project_flow_items')->where('id', 1)->update(['workflow_key' => 'running']);
+        $run = ProjectAgentRun::createInstance(['project_id' => 1, 'task_id' => 1, 'task_revision' => 1,
+            'requested_by' => 2, 'status' => 'succeeded', 'summary' => '完成实现', 'capabilities' => [],
+            'expires_at' => now()->subHour(), 'finished_at' => now()->subHours(2)]);
+        $run->save();
+        return $run;
+    }
+
+    public function test_success_needs_delivery_until_superseded_without_a_fake_failure_or_approval(): void
+    {
+        $task = $this->task();
+        $run = $this->successfulRun();
+        $page = $this->workbench(2, 'auto');
+        $this->assertSame('waiting', $page['filter']);
+        $this->assertSame(1, $page['total']);
+        $item = $page['items'][0];
+        $this->assertStringContainsString('PR', $item['waiting_reason']);
+        $this->assertSame($run->finished_at->toISOString(), $item['waiting_since']);
+        $this->assertFalse($item['expired']);
+        $this->assertSame(0, $this->workbench(2, 'running')['total']);
+        $this->assertSame(0, $this->workbench(1, 'review')['total']);
+        $record = TaskAutomation::current($task);
+        $review = TaskReview::summary($task, $record, 2);
+        $this->assertSame(['action' => 'link_target', 'owner_ids' => [2]], $review['next_step']);
+        $this->assertSame(['pr', 'ci'], $review['missing']);
+        $this->assertFalse($review['gates']['acceptance']['can_approve']);
+        $this->assertNull($record->waiting_reason);
+        $this->assertNull($record->next_review_at);
+
+        $new = $run->replicate();
+        $new->status = 'queued';
+        $new->finished_at = null;
+        $new->expires_at = now()->addHour();
+        $new->save();
+        $this->assertSame(0, $this->workbench()['total']);
+        $this->assertSame('running', $this->workbench(2, 'auto')['filter']);
+        $this->assertNull(TaskReview::summary($task, $record, 2)['next_step']);
+        $this->denied(fn () => TaskAutomation::target($task, 1, str_repeat('a', 40), 7, $run->id), '交付信息已变化');
+        $this->assertNull($record->fresh()->head_sha);
+    }
+
+    public function test_delivery_action_respects_follow_up_workflow_and_evidence(): void
+    {
+        $task = $this->task();
+        $this->successfulRun();
+        $record = TaskAutomation::current($task);
+        $record->repository = '';
+        $record->policy = array_replace($record->policy, ['require_pr' => false, 'require_ci' => false]);
+        $record->save();
+        $next = fn () => TaskReview::summary($task->fresh(), $record->fresh(), 2)['next_step']['action'] ?? null;
+        $this->assertSame('prepare_acceptance', $next());
+        $this->assertStringNotContainsString('PR', $this->workbench()['items'][0]['waiting_reason']);
+        $record->policy = array_replace($record->policy, ['require_tester' => true]);
+        $record->save();
+        $this->assertSame('verify_delivery', $next());
+        DB::table('project_flow_items')->where('id', 1)->update(['workflow_key' => 'blocked']);
+        $this->assertSame('unblock', $next());
+        DB::table('project_flow_items')->where('id', 1)->update(['workflow_key' => 'acceptance']);
+        $this->assertSame(0, $this->workbench()['total']);
+        DB::table('project_flow_items')->where('id', 1)->update(['workflow_key' => 'running']);
+        TaskFollowUp::change($task, 2, 1, 0, $this->followUp());
+        $this->assertSame('follow_up', $next());
+        $this->assertNull($this->workbench()['items'][0]['waiting_reason']);
+        $this->assertSame(1, $this->workbench()['total']);
+    }
+
+    public function test_report_bound_target_requires_current_run_and_retires_the_old_handoff(): void
+    {
+        $task = $this->task();
+        $run = $this->successfulRun();
+        $this->workbench();
+        $sha = str_repeat('c', 40);
+        $this->denied(fn () => TaskAutomation::target($task, 1, $sha, 0, $run->id), '交付信息已变化');
+        $this->denied(fn () => TaskAutomation::target($task, 1, $sha, 4294967296, $run->id), '有效的目标提交');
+        $record = TaskAutomation::target($task, 1, $sha, 9, $run->id);
+        $this->assertSame(2, $record->revision);
+        $this->assertSame(0, $this->workbench()['total']);
+        $this->assertNull($this->workbench(2, 'all')['items'][0]['run']);
+        $review = TaskReview::summary($task->fresh(), $record, 2);
+        $this->assertNull($review['report']);
+        $this->assertSame('checking', $review['github_sync']['hold']);
+        $this->assertSame('pending', $review['gates']['acceptance']['status']);
+        $this->assertSame('succeeded', $run->fresh()->status);
+        $this->assertSame($run->id, ProjectLifecycleEvent::where('kind', 'task.target')->first()->payload['reported_run_id']);
+        $this->denied(fn () => TaskAutomation::target($task, 1, $sha, 10, $run->id), '任务版本');
+    }
+
+    public function test_another_reviewers_gate_supersedes_the_report_and_blocks_a_stale_form(): void
+    {
+        $task = $this->task();
+        $run = $this->successfulRun();
+        TaskDeliveryGate::configure($task, 2, 'solution', 3, 0);
+        $this->assertNull($this->workbench()['items'][0]['waiting_reason']);
+        $review = TaskReview::summary($task->fresh(), TaskAutomation::current($task), 2);
+        $this->assertSame(['action' => 'review', 'kind' => 'solution', 'owner_ids' => [3]], $review['next_step']);
+        $this->denied(fn () => TaskAutomation::target($task, 1, str_repeat('f', 40), 7, $run->id), '交付信息已变化');
+        $this->assertNull(TaskAutomation::current($task)->head_sha);
+    }
+
     private function denied(callable $action, string $message): void
     {
         try {

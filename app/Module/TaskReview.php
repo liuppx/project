@@ -16,6 +16,11 @@ use App\Models\User;
 /** The task, workbench and CLI use the same decision facts and permissions. */
 class TaskReview
 {
+    public static function needsTarget(ProjectTaskAutomation $record): bool
+    {
+        return $record->repository && (!$record->head_sha || !$record->pull_number);
+    }
+
     public static function visibleTo(ProjectTask $task, int $userId): bool
     {
         return (int) $task->visibility === 1
@@ -121,10 +126,17 @@ class TaskReview
                     return ['action' => 'review', 'kind' => $kind, 'owner_ids' => [(int) $gate['reviewer_id']]];
                 }
             }
-            if (!$record->next_review_at && $state !== 'review') {
+            if ($record->next_review_at || $state === 'review') {
+                $action = 'check_waiting';
+            } elseif ($state === 'running' && ($report['status'] ?? null) === 'succeeded') {
+                $action = match (true) {
+                    self::needsTarget($record) => 'link_target',
+                    (bool) $assessment['missing'] => 'verify_delivery',
+                    default => 'prepare_acceptance',
+                };
+            } else {
                 return null;
             }
-            $action = 'check_waiting';
         }
         $owners = ProjectTaskUser::whereTaskId($task->id)->whereOwner(1)
             ->whereIn('userid', ProjectUser::whereProjectId($task->project_id)->select('userid'))

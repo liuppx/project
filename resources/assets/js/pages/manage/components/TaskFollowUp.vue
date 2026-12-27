@@ -102,6 +102,9 @@ export default {
                 check_evidence: this.review.evidence.ci?.facts?.missing_count ? this.$L('核对当前提交是否已触发全部必需检查') : this.$L('检查失败报告并补充当前版本的证据'),
                 unblock: this.$L('明确阻塞原因、跟进人和恢复条件'),
                 check_run: this.$L('核对执行报告和剩余额度，再决定是否重试'),
+                link_target: this.$L('核对执行报告，关联 PR 和目标提交'),
+                verify_delivery: this.$L('核对当前提交尚未通过的必需证据'),
+                prepare_acceptance: this.$L('对照验收条件检查成果，确认后推进到待验收'),
                 check_waiting: this.$L('确认当前等待事项和复查时间'),
             }[this.review.next_step?.action];
         },
