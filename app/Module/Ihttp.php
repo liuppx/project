@@ -191,18 +191,19 @@ class Ihttp
         $split1[1] = substr($data, $pos + 4, strlen($data));
 
         $split2 = explode("\r\n", $split1[0], 2);
-        preg_match('/^(\S+) (\S+) (\S+)$/', $split2[0], $matches);
-        $rlt['code'] = $matches[2];
-        $rlt['status'] = $matches[3];
+        // HTTP/1.x reason phrases can contain spaces. HTTP/2 omits the phrase.
+        preg_match('/^HTTP\/\d+(?:\.\d+)?[ \t]+(\d{3})(?:[ \t]+(.*))?$/i', $split2[0], $matches);
+        $rlt['code'] = $matches[1] ?? null;
+        $rlt['status'] = $matches[2] ?? '';
         $rlt['responseline'] = $split2[0];
-        $header = explode("\r\n", $split2[1]);
+        $header = isset($split2[1]) ? explode("\r\n", $split2[1]) : [];
         $isgzip = false;
         $ischunk = false;
         foreach ($header as $v) {
             $row = explode(':', $v);
             $key = trim($row[0]);
             $value = trim(substr($v, strlen($row[0]) + 1));
-            if (is_array($rlt['headers'][$key])) {
+            if (is_array($rlt['headers'][$key] ?? null)) {
                 $rlt['headers'][$key][] = $value;
             } elseif (!empty($rlt['headers'][$key])) {
                 $temp = $rlt['headers'][$key];
