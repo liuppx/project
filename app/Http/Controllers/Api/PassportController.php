@@ -2,11 +2,12 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Exceptions\ApiException;
 use App\Models\User;
 use App\Models\UserWallet;
 use App\Module\AdminMode;
 use App\Module\Base;
-use App\Services\Wallet\IdentityCredentialVerifier;
+use App\Services\Wallet\WalletIdentityLoginService;
 use Carbon\Carbon;
 use GuzzleHttp\Client;
 use GuzzleHttp\Exception\GuzzleException;
@@ -14,7 +15,6 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Request;
-use Throwable;
 
 /**
  * YeYing 通行证登录接入。
@@ -260,7 +260,6 @@ class PassportController extends AbstractController
     {
         $did = $this->normalizeDid($identity['did'] ?? '');
         $address = $this->normalizeAddress($identity['walletAddress'] ?? '');
-        $credentials = $identity['credentials'] ?? [];
 
         if ($did === '') {
             return Base::retError('通行证未返回有效钱包身份', ['code' => 'passport_identity_missing']);
@@ -269,65 +268,21 @@ class PassportController extends AbstractController
             return Base::retError('通行证未返回有效钱包地址', ['code' => 'passport_wallet_missing']);
         }
 
-        $userWallet = $this->upsertWalletIdentity($did, $address);
-        $user = User::whereUserid($userWallet->userid)->first();
+        try {
+            $wallet = app(WalletIdentityLoginService::class)->login(
+                $did,
+                $address,
+                trim((string)config('dootask.wallet_chain_id', '1')),
+                is_array($identity['credentials'] ?? null) ? $identity['credentials'] : [],
+            );
+        } catch (ApiException $exception) {
+            return Base::retError($exception->getMessage(), $exception->getData());
+        }
+
+        $user = User::whereUserid($wallet->userid)->first();
         if (!$user || $user->disable_at) {
             return Base::retError('通行证绑定的账号不可用', ['code' => 'passport_user_disabled']);
         }
-
-        $verifiedEmail = null;
-        $username = null;
-        $avatarUri = null;
-        foreach ($credentials as $credential) {
-            $type = $credential['type'] ?? '';
-            $token = $credential['credential'] ?? '';
-            if ($type === 'UsernameCredential' && $did !== '' && $token !== '') {
-                try {
-                    $claims = app(IdentityCredentialVerifier::class)->verify($token, $did, 'UsernameCredential');
-                } catch (Throwable) {
-                    continue;
-                }
-                $username = trim((string)data_get($claims, 'vc.credentialSubject.username', ''));
-            }
-            if ($type === 'EmailCredential' && $did !== '' && $token !== '') {
-                try {
-                    $claims = app(IdentityCredentialVerifier::class)->verify($token, $did, 'EmailCredential');
-                } catch (Throwable) {
-                    continue;
-                }
-                $verifiedEmail = strtolower(trim((string)data_get($claims, 'vc.credentialSubject.email', '')));
-            }
-            if ($type === 'AvatarCredential' && $did !== '' && $token !== '') {
-                try {
-                    $claims = app(IdentityCredentialVerifier::class)->verify($token, $did, 'AvatarCredential');
-                } catch (Throwable) {
-                    continue;
-                }
-                $avatarUri = trim((string)data_get($claims, 'vc.credentialSubject.avatarUri', ''));
-            }
-        }
-        if ($verifiedEmail) {
-            $this->applyPassportEmailClaim($user, ['email' => $verifiedEmail, 'emailVerified' => true]);
-        }
-        if ($username) {
-            $this->applyPassportUsernameClaim($user, $username);
-        }
-        if ($avatarUri) {
-            $this->applyPassportAvatarClaim($user, $avatarUri);
-        }
-        if (!$user->email || str_ends_with($user->email, '@wallet.yeying.local') || intval($user->email_verity) !== 1) {
-            return Base::retError('请先设置并验证邮箱', ['code' => 'wallet_email_required']);
-        }
-
-        $userWallet->update(['last_login_at' => Carbon::now()]);
-        $user->updateInstance([
-            'login_num' => $user->login_num + 1,
-            'last_ip' => Base::getIp(),
-            'last_at' => Carbon::now(),
-            'line_ip' => Base::getIp(),
-            'line_at' => Carbon::now(),
-        ]);
-        $user->save();
         User::generateToken($user, true);
 
         return Base::retSuccess('success', AdminMode::profile($user));

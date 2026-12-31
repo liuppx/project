@@ -2,192 +2,25 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Exceptions\ApiException;
 use App\Models\User;
 use App\Models\UserWallet;
-use App\Models\UserEmailVerification;
 use App\Module\Base;
 use App\Module\Doo;
-use App\Services\Wallet\WalletSignatureService;
 use App\Services\Wallet\IdentityCredentialVerifier;
 use App\Services\Wallet\IdentityPresentationVerifier;
+use App\Services\Wallet\WalletIdentityLoginService;
 use Carbon\Carbon;
 use GuzzleHttp\Client;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Request;
 use Throwable;
 
 class WalletAuthController extends AbstractController
 {
-    private const CHALLENGE_TTL = 300;
     private const IDENTITY_LOGIN_TTL = 300;
-
-    public function challenge()
-    {
-        $address = $this->normalizeAddress(Request::input('address'));
-        $chainId = trim((string)Request::input('chain_id', config('dootask.wallet_chain_id', '1')));
-        $this->validateChain($chainId);
-        $nonce = Str::random(32);
-        $issuedAt = Carbon::now()->toIso8601String();
-        $message = Request::getHost() . " wants you to sign in to YeYing.\n\nAddress: {$address}\nChain ID: {$chainId}\nNonce: {$nonce}\nIssued At: {$issuedAt}";
-        Cache::put($this->challengeKey($address, $chainId), [
-            'message' => $message,
-            'address' => $address,
-            'chain_id' => $chainId,
-        ], self::CHALLENGE_TTL);
-        $identity = null;
-        $identityScopes = $this->identityScopes(Request::input('identity_scopes', []));
-        if ($identityScopes) {
-            $verifier = rtrim(strtr(base64_encode(random_bytes(48)), '+/', '-_'), '=');
-            $challenge = rtrim(strtr(base64_encode(hash('sha256', $verifier, true)), '+/', '-_'), '=');
-            $identity = $this->nodeIdentityRequest('/api/v1/public/identity/authorize/request', [
-                'appId' => config('dootask.passport_client_id'),
-                'redirectUri' => $this->identityCallbackUrl(),
-                'codeChallenge' => $challenge,
-                'codeChallengeMethod' => 'S256',
-                'scopes' => $identityScopes,
-            ]);
-            Cache::put($this->challengeKey($address, $chainId), array_merge(Cache::get($this->challengeKey($address, $chainId)), [
-                'identity' => ['request' => $identity, 'verifier' => $verifier, 'scopes' => $identityScopes],
-            ]), self::CHALLENGE_TTL);
-        }
-        return Base::retSuccess('success', [
-            'challenge' => $message,
-            'nonce' => $nonce,
-            'expires_at' => Carbon::now()->addSeconds(self::CHALLENGE_TTL)->toIso8601String(),
-            ...($identity ? ['identity_authorization' => $identity] : []),
-        ]);
-    }
-
-    public function verify()
-    {
-        $address = $this->normalizeAddress(Request::input('address'));
-        $chainId = trim((string)Request::input('chain_id', config('dootask.wallet_chain_id', '1')));
-        $this->validateChain($chainId);
-        $signature = trim((string)Request::input('signature'));
-        $challenge = Cache::pull($this->challengeKey($address, $chainId));
-        if (!is_array($challenge)) {
-            return Base::retError('钱包登录挑战已过期或无效', ['code' => 'wallet_challenge_invalid']);
-        }
-        $recovered = app(WalletSignatureService::class)->recoverPersonalSignAddress($challenge['message'], $signature);
-        if ($recovered !== $address) {
-            return Base::retError('钱包签名地址不匹配', ['code' => 'wallet_signature_mismatch']);
-        }
-        $identityResult = null;
-        if (!empty($challenge['identity'])) {
-            $presentation = Request::input('identity_presentation');
-            if (!is_array($presentation)) return Base::retError('缺少钱包身份授权证明', ['code' => 'identity_presentation_required']);
-            $approved = $this->nodeIdentityRequest('/api/v1/public/identity/authorize/approve', [
-                'requestId' => $challenge['identity']['request']['requestId'], 'presentation' => $presentation,
-            ]);
-            $identityResult = $this->nodeIdentityRequest('/api/v1/public/identity/authorize/exchange', [
-                'code' => $approved['authorizationCode'],
-                'appId' => config('dootask.passport_client_id'),
-                'redirectUri' => $this->identityCallbackUrl(),
-                'codeVerifier' => $challenge['identity']['verifier'],
-            ]);
-            try {
-                $identityResult['did'] = $this->normalizeDid($identityResult['did'] ?? '');
-                foreach (($identityResult['credentials'] ?? []) as $credential) {
-                    $type = $credential['type'] ?? '';
-                    if ($type === 'EmailCredential') app(IdentityCredentialVerifier::class)->verify($credential['credential'] ?? '', $identityResult['did'], 'EmailCredential');
-                    if ($type === 'UsernameCredential') app(IdentityCredentialVerifier::class)->verify($credential['credential'] ?? '', $identityResult['did'], 'UsernameCredential');
-                    if ($type === 'WalletAccountCredential') app(IdentityCredentialVerifier::class)->verify($credential['credential'] ?? '', $identityResult['did'], 'WalletAccountCredential');
-                }
-            } catch (Throwable) {
-                return Base::retError('请先在钱包身份中完成邮箱验证', ['code' => 'wallet_email_required']);
-            }
-        }
-        $wallet = UserWallet::where('chain', 'eip155')->where('chain_id', $chainId)->where('address_normalized', $address)->first();
-        if ($identityResult) {
-            $wallet = UserWallet::where('wallet_identity_did', $identityResult['did'])->first() ?: $wallet;
-        }
-        if (!$wallet) {
-            $placeholder = 'wallet-' . substr(hash('sha256', $address . ':' . $chainId), 0, 24) . '@wallet.yeying.local';
-            $user = User::whereEmail($placeholder)->first();
-            if (!$user) {
-                $user = User::reg($placeholder, Str::random(32), ['nickname' => '夜莺用户']);
-                $user->email_verity = 0;
-                $user->save();
-            }
-            $wallet = UserWallet::createInstance([
-                'userid' => $user->userid,
-                'chain' => 'eip155',
-                'chain_id' => $chainId,
-                'address' => $address,
-                'address_normalized' => $address,
-                'last_login_at' => Carbon::now(),
-            ]);
-            $wallet->save();
-            $setupToken = $this->issueEmailSetupToken($user->userid);
-            return Base::retError('首次使用钱包登录，请先设置并验证邮箱', [
-                'code' => 'wallet_email_required',
-                'address' => $address,
-                'chain_id' => $chainId,
-                'setup_token' => $setupToken,
-            ]);
-        }
-        if ($identityResult && $wallet->wallet_identity_did !== $identityResult['did']) {
-            $wallet->update(['wallet_identity_did' => $identityResult['did']]);
-        }
-        $user = User::where('userid', $wallet->userid)->first();
-        if (!$user || $user->disable_at) {
-            return Base::retError('钱包绑定的账号不可用');
-        }
-        if (!$user->email || str_ends_with($user->email, '@wallet.yeying.local') || intval($user->email_verity) !== 1) {
-            $setupToken = $this->issueEmailSetupToken($user->userid);
-            return Base::retError('请先设置并验证邮箱', [
-                'code' => 'wallet_email_required',
-                'address' => $address,
-                'chain_id' => $chainId,
-                'setup_token' => $setupToken,
-            ]);
-        }
-        $wallet->update(['last_login_at' => Carbon::now()]);
-        return Base::retSuccess('success', [
-            'token' => User::generateToken($user, true),
-            'can_switch_admin' => $user->hasAdminRole(),
-            'admin_mode' => false,
-            'userid' => $user->userid,
-            'address' => $address,
-            'is_new' => false,
-        ]);
-    }
-
-    public function email()
-    {
-        $setupToken = trim((string)Request::input('setup_token', Request::input('token')));
-        $setupKey = 'wallet_email_setup:' . hash('sha256', $setupToken);
-        $userid = $setupToken ? Cache::get($setupKey) : null;
-        $user = $userid ? User::whereUserid($userid)->first() : null;
-        if (!$user) {
-            return Base::retError('邮箱补全凭证已失效，请重新进行钱包登录', ['code' => 'wallet_email_setup_expired']);
-        }
-        $email = strtolower(trim((string)Request::input('email')));
-        if (!Base::isEmail($email) || str_ends_with($email, '@wallet.yeying.local')) {
-            return Base::retError('请输入有效邮箱地址');
-        }
-        if (User::where('userid', '<>', $user->userid)->whereEmail($email)->exists()) {
-            return Base::retError('邮箱地址已存在');
-        }
-        $user->email = $email;
-        $user->email_verity = 0;
-        $username = trim((string)Request::input('username'));
-        $currentNickname = trim((string)$user->getRawOriginal('nickname'));
-        if (in_array($currentNickname, ['', '夜莺用户'], true)
-            && mb_strlen($username) >= 2
-            && mb_strlen($username) <= 20) {
-            $user->nickname = $username;
-            $user->az = Base::getFirstCharter($username);
-            $user->pinyin = Base::cn2pinyin($username);
-        }
-        $user->save();
-        UserEmailVerification::userEmailSend($user, 1, $email);
-        Cache::forget($setupKey);
-        return Base::retSuccess('验证邮件已发送，请登录邮箱完成验证', [
-            'email' => $email,
-        ]);
-    }
 
     public function info()
     {
@@ -196,49 +29,6 @@ class WalletAuthController extends AbstractController
             ->orderByDesc('id')
             ->first(['address', 'chain', 'chain_id']);
         return Base::retSuccess('success', $wallet ?: json_decode('{}'));
-    }
-
-    private function issueEmailSetupToken(int $userid): string
-    {
-        $token = Str::random(64);
-        Cache::put('wallet_email_setup:' . hash('sha256', $token), $userid, 86400);
-        return $token;
-    }
-
-    public function bind()
-    {
-        $userid = Doo::userId();
-        if (!$userid) {
-            return Base::retError('请先登录夜莺账号', ['code' => 'login_required']);
-        }
-        $address = $this->normalizeAddress(Request::input('address'));
-        $chainId = trim((string)Request::input('chain_id', config('dootask.wallet_chain_id', '1')));
-        $this->validateChain($chainId);
-        $challenge = Cache::pull($this->challengeKey($address, $chainId));
-        if (!is_array($challenge)) {
-            return Base::retError('钱包绑定挑战已过期或无效', ['code' => 'wallet_challenge_invalid']);
-        }
-        $signature = trim((string)Request::input('signature'));
-        $recovered = app(WalletSignatureService::class)->recoverPersonalSignAddress($challenge['message'], $signature);
-        if ($recovered !== $address) {
-            return Base::retError('钱包签名地址不匹配', ['code' => 'wallet_signature_mismatch']);
-        }
-        $existing = UserWallet::where('chain', 'eip155')->where('chain_id', $chainId)->where('address_normalized', $address)->first();
-        if ($existing && intval($existing->userid) !== $userid) {
-            return Base::retError('该钱包已绑定其他夜莺账号', ['code' => 'wallet_already_bound']);
-        }
-        if (!$existing) {
-            $wallet = UserWallet::createInstance([
-                'userid' => $userid,
-                'chain' => 'eip155',
-                'chain_id' => $chainId,
-                'address' => $address,
-                'address_normalized' => $address,
-                'last_login_at' => Carbon::now(),
-            ]);
-            $wallet->save();
-        }
-        return Base::retSuccess('钱包绑定成功', ['address' => $address, 'chain_id' => $chainId]);
     }
 
     public function login__session()
@@ -311,58 +101,32 @@ class WalletAuthController extends AbstractController
             return $this->sdkError('钱包身份服务返回异常', 'wallet_identity_missing');
         }
 
-        // 历史钱包记录可能只有链上地址、尚未写入 DID。地址已经通过
-        // WalletAccountCredential 和 Presentation 校验，因此可以安全地
-        // 将该历史记录补绑定到当前 DID，避免用户被迫重复注册账号。
-        $wallet = UserWallet::where('wallet_identity_did', $did)->first();
-        if (!$wallet) {
-            if (!$this->hasVerifiedWalletBindingCredential($presentation, $did, $address, $session['chain_id'])) {
-                return $this->sdkError('钱包身份缺少有效的钱包账号凭证', 'identity_credential_required');
-            }
-            $wallet = UserWallet::where('chain', 'eip155')
-                ->where('chain_id', $session['chain_id'])
-                ->where('address_normalized', $address)
-                ->first();
-            if (!$wallet) {
-                return $this->sdkError('请在夜莺钱包中继续完成登录确认', 'wallet_identity_unbound', [
-                    'reason' => 'wallet_confirmation_required',
-                ]);
-            }
-            if (!empty($wallet->wallet_identity_did) && $wallet->wallet_identity_did !== $did) {
-                return $this->sdkError('钱包身份已绑定其他身份，无法自动切换', 'wallet_identity_binding_conflict');
-            }
-            if (empty($wallet->wallet_identity_did)) {
-                $updated = UserWallet::whereKey($wallet->getKey())
-                    ->whereNull('wallet_identity_did')
-                    ->update(['wallet_identity_did' => $did]);
-                if (!$updated) {
-                    $wallet->refresh();
-                    if ($wallet->wallet_identity_did !== $did) {
-                        return $this->sdkError('钱包身份已绑定其他身份，无法自动切换', 'wallet_identity_binding_conflict');
-                    }
-                } else {
-                    $wallet->wallet_identity_did = $did;
-                }
-            }
-        }
-        if ($this->normalizeAddress($wallet->address_normalized ?: $wallet->address) !== $address) {
-            return $this->sdkError('钱包身份与当前钱包地址不匹配', 'identity_wallet_binding_mismatch');
+        try {
+            $wallet = app(WalletIdentityLoginService::class)->login(
+                $did,
+                $address,
+                (string)$session['chain_id'],
+                $verifier->credentialTokens($presentation),
+                $session['scopes'],
+                is_array($presentation['walletProof'] ?? null) ? $presentation['walletProof'] : [],
+            );
+        } catch (ApiException $exception) {
+            $code = (string)($exception->getData()['code'] ?? 'wallet_identity_login_failed');
+            Log::info('wallet identity login rejected', [
+                'event' => 'wallet_identity_login_rejected',
+                'session_id' => substr($sessionId, 0, 12),
+                'identity_hash' => substr(hash('sha256', $did), 0, 16),
+                'wallet_suffix' => substr($address, -8),
+                'code' => $code,
+            ]);
+            return $this->sdkError($exception->getMessage(), $code);
         }
 
-        $user = User::whereUserid($wallet->userid)->first();
+        $user = User::where('userid', $wallet->userid)->first();
         if (!$user || $user->disable_at) {
             return $this->sdkError('钱包绑定的账号不可用', 'wallet_user_disabled');
         }
-        try {
-            $this->applyIdentityCredentials($user, $presentation, $session['scopes']);
-        } catch (Throwable) {
-            return $this->sdkError('钱包身份缺少有效的已验证资料', 'identity_credential_required');
-        }
-        if (!$user->email || str_ends_with($user->email, '@wallet.yeying.local') || intval($user->email_verity) !== 1) {
-            return $this->sdkError('请先在钱包身份中完成邮箱验证', 'wallet_email_required');
-        }
 
-        $wallet->update(['last_login_at' => Carbon::now()]);
         return Base::retSuccess('success', [
             'token' => User::generateToken($user, true),
             'can_switch_admin' => $user->hasAdminRole(),
@@ -375,6 +139,10 @@ class WalletAuthController extends AbstractController
 
     public function account__challenge()
     {
+        $userid = Doo::userId();
+        if (!$userid) {
+            return Base::retError('请先登录夜莺账号', ['code' => 'login_required']);
+        }
         $address = $this->normalizeAddress(Request::input('address'));
         $chainKey = $this->normalizeChainKey(Request::input('chainKey'));
         $identity = $this->normalizeDid(Request::input('identity'));
@@ -387,6 +155,10 @@ class WalletAuthController extends AbstractController
 
     public function account__verify()
     {
+        $userid = Doo::userId();
+        if (!$userid) {
+            return Base::retError('请先登录夜莺账号', ['code' => 'login_required']);
+        }
         $address = $this->normalizeAddress(Request::input('address'));
         $chainKey = $this->normalizeChainKey(Request::input('chainKey'));
         $identity = $this->normalizeDid(Request::input('identity'));
@@ -400,7 +172,11 @@ class WalletAuthController extends AbstractController
             'accountSignature' => trim((string)Request::input('accountSignature')),
         ];
         $result = $this->nodeIdentityRequest('/api/v1/public/identity/account-links/verify', $payload);
-        $this->upsertWalletIdentity($identity, $address, $this->chainIdFromChainKey($chainKey));
+        try {
+            $this->upsertWalletIdentity($userid, $identity, $address, $this->chainIdFromChainKey($chainKey));
+        } catch (ApiException $exception) {
+            return $this->sdkError($exception->getMessage(), (string)($exception->getData()['code'] ?? 'wallet_binding_failed'));
+        }
         return Base::retSuccess('success', $result);
     }
 
@@ -458,24 +234,6 @@ class WalletAuthController extends AbstractController
         }
     }
 
-    private function hasVerifiedWalletBindingCredential(array $presentation, string $did, string $address, string $chainId): bool
-    {
-        foreach (app(IdentityPresentationVerifier::class)->credentialTokens($presentation) as $token) {
-            try {
-                $claims = app(IdentityCredentialVerifier::class)->verify($token, $did, 'WalletAccountCredential');
-                $subject = data_get($claims, 'vc.credentialSubject', []);
-                $claimAddress = strtolower(trim((string)($subject['address'] ?? '')));
-                $claimChain = trim((string)($subject['chainKey'] ?? ''));
-                if ($claimChain === 'eip155:' . $chainId && $claimAddress === $address) {
-                    return true;
-                }
-            } catch (Throwable) {
-                // Try the next credential; the presentation may contain multiple versions.
-            }
-        }
-        return false;
-    }
-
     private function applyUsernameClaim(User $user, string $username): void
     {
         $username = trim($username);
@@ -521,25 +279,34 @@ class WalletAuthController extends AbstractController
         return Base::unFillUrl($avatarUri);
     }
 
-    private function upsertWalletIdentity(string $did, string $address, string $chainId): UserWallet
+    private function upsertWalletIdentity(int $userid, string $did, string $address, string $chainId): UserWallet
     {
-        $wallet = UserWallet::where('wallet_identity_did', $did)->first()
-            ?: UserWallet::where('chain', 'eip155')->where('chain_id', $chainId)->where('address_normalized', $address)->first();
+        $identityWallet = UserWallet::where('wallet_identity_did', $did)->lockForUpdate()->first();
+        $addressWallet = UserWallet::where('chain', 'eip155')
+            ->where('chain_id', $chainId)
+            ->where('address_normalized', $address)
+            ->lockForUpdate()
+            ->first();
+        if (($identityWallet && (int)$identityWallet->userid !== $userid)
+            || ($addressWallet && (int)$addressWallet->userid !== $userid)) {
+            throw new ApiException('该钱包已绑定其他夜莺账号', ['code' => 'wallet_already_bound']);
+        }
+        if ($identityWallet && $addressWallet && $identityWallet->getKey() !== $addressWallet->getKey()) {
+            throw new ApiException('钱包身份与地址绑定记录冲突', ['code' => 'wallet_binding_conflict']);
+        }
+        if ($identityWallet && $this->normalizeAddress($identityWallet->address_normalized ?: $identityWallet->address) !== $address) {
+            throw new ApiException('钱包身份与当前钱包地址不匹配', ['code' => 'identity_wallet_binding_mismatch']);
+        }
+        $wallet = $identityWallet ?: $addressWallet;
         if ($wallet) {
-            if ($wallet->wallet_identity_did !== $did) {
-                $wallet->update(['wallet_identity_did' => $did]);
+            if (!empty($wallet->wallet_identity_did) && $wallet->wallet_identity_did !== $did) {
+                throw new ApiException('钱包身份已绑定其他身份，无法自动切换', ['code' => 'wallet_identity_binding_conflict']);
             }
+            $wallet->update(['wallet_identity_did' => $did]);
             return $wallet;
         }
-        $placeholder = 'wallet-' . substr(hash('sha256', $address . ':' . $chainId), 0, 24) . '@wallet.yeying.local';
-        $user = User::whereEmail($placeholder)->first();
-        if (!$user) {
-            $user = User::reg($placeholder, Str::random(32), ['nickname' => '夜莺用户']);
-            $user->email_verity = 0;
-            $user->save();
-        }
         $wallet = UserWallet::createInstance([
-            'userid' => $user->userid,
+            'userid' => $userid,
             'chain' => 'eip155',
             'chain_id' => $chainId,
             'address' => $address,
@@ -613,11 +380,6 @@ class WalletAuthController extends AbstractController
         }
     }
 
-    private function challengeKey(string $address, string $chainId): string
-    {
-        return 'wallet_login_challenge:' . $chainId . ':' . $address;
-    }
-
     private function identityScopes($input): array
     {
         $scopes = is_array($input) ? $input : preg_split('/\s+/', trim((string)$input));
@@ -635,13 +397,6 @@ class WalletAuthController extends AbstractController
             }
         }
         return $scopes;
-    }
-
-    private function identityCallbackUrl(): string
-    {
-        // Wallet login completes in the browser and does not follow a redirect.
-        // Reuse the application's registered callback URI for Node's audience binding.
-        return rtrim((string)config('app.url'), '/') . '/api/passport/callback';
     }
 
     private function projectOrigin(): string

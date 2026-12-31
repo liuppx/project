@@ -19,7 +19,7 @@
                 </Input>
                 <template v-else>
                     <Button type="primary" :loading="walletLoading" @click="bindWallet">{{$L('绑定夜莺钱包')}}</Button>
-                    <span class="form-tip">{{$L('绑定后可使用钱包登录夜莺')}}</span>
+                    <span class="form-tip">{{$L('绑定后可使用钱包身份登录夜莺')}}</span>
                 </template>
             </FormItem>
             <FormItem :label="$L('电话')" prop="tel">
@@ -91,7 +91,7 @@
 import ImgUpload from "../../../components/ImgUpload";
 import UserTagsModal from "../components/UserTagsModal.vue";
 import {mapState} from "vuex";
-import {getProvider, requestAccounts, signMessage} from "@yeying-community/web3-bs";
+import {getProvider, requestAccounts, requestIdentityPresentation, signMessage} from "@yeying-community/web3-bs";
 export default {
     components: {ImgUpload, UserTagsModal},
     data() {
@@ -230,24 +230,40 @@ export default {
                 const accounts = await requestAccounts({provider});
                 const address = accounts[0];
                 if (!address) throw new Error('钱包未返回可用账号');
-                const challengeResponse = await fetch($A.apiUrl('public/auth/challenge'), {
-                    method: 'POST',
-                    headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({address, chain_id: '1'}),
+                const chainId = await provider.request({method: 'eth_chainId'});
+                const chainNumber = typeof chainId === 'string' && chainId.startsWith('0x')
+                    ? Number.parseInt(chainId, 16).toString()
+                    : String(chainId || '1');
+                const presentation = await requestIdentityPresentation({
+                    provider,
+                    audience: window.location.origin,
+                    nonce: $A.randomString(32),
+                    scopes: ['identity.basic'],
+                    ensureConnected: false,
                 });
-                let challengePayload;
-                try {
-                    challengePayload = await challengeResponse.json();
-                } catch (_) {
-                    throw new Error(`获取钱包绑定挑战失败 (HTTP ${challengeResponse.status})`);
-                }
-                if (!challengeResponse.ok || challengePayload.ret !== 1) {
-                    throw new Error(challengePayload.msg || '获取钱包绑定挑战失败');
-                }
-                const signature = await signMessage({provider, address, message: challengePayload.data.challenge});
+                const {data: challenge} = await this.$store.dispatch('call', {
+                    url: 'public/auth/identity/account/challenge',
+                    data: {
+                        identity: presentation.holder,
+                        address,
+                        chainKey: `eip155:${chainNumber}`,
+                    },
+                });
+                const challengeMessage = challenge?.message || challenge?.challenge;
+                if (!challengeMessage) throw new Error('钱包绑定挑战无效');
+                const signature = await signMessage({provider, address, message: challengeMessage});
                 await this.$store.dispatch('call', {
-                    url: 'public/auth/bind',
-                    data: {address, chain_id: '1', signature},
+                    url: 'public/auth/identity/account/verify',
+                    data: {
+                        identity: presentation.holder,
+                        identityDocument: presentation.identityDocument,
+                        address,
+                        chainKey: `eip155:${chainNumber}`,
+                        nonce: challenge.nonce,
+                        issuedAt: challenge.issuedAt,
+                        expiresAt: challenge.expiresAt,
+                        accountSignature: signature,
+                    },
                 });
                 $A.messageSuccess('夜莺钱包绑定成功');
                 this.walletAddress = address;
