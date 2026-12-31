@@ -16,7 +16,21 @@ class TaskDeliveryGateController extends AbstractController
     {
         User::auth();
         $task = TaskReview::forView((int) Request::input('task_id'));
-        return Base::retSuccess('success', $task->delivery_gates ?: (object) []);
+        $gates = $task->delivery_gates ?: [];
+        if (isset($gates['solution']) && $gates['solution']['status'] === 'pending'
+            && empty($gates['solution']['proposal_snapshot'])) {
+            $gates['solution']['blocker'] = 'proposal';
+            $gates['solution']['can_approve'] = false;
+        }
+        return Base::retSuccess('success', $gates ?: (object) []);
+    }
+
+    /** @api {get} api/project/gates/history 获取任务确认关卡评审历史 */
+    public function history()
+    {
+        User::auth();
+        $task = TaskReview::forView((int) Request::input('task_id'));
+        return Base::retSuccess('success', TaskDeliveryGate::history($task));
     }
 
     /** @api {post} api/project/gates/save 配置或重新发起任务确认关卡 */

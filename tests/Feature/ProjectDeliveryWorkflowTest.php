@@ -99,6 +99,93 @@ class ProjectDeliveryWorkflowTest extends TestCase
         $this->assertSame(2, DB::table('project_logs')->count());
     }
 
+    public function test_solution_review_snapshots_are_frozen_and_timeline_keeps_each_version(): void
+    {
+        DB::table('project_tasks')->where('id', 1)->update(['dialog_id' => 9, 'desc' => '任务说明']);
+        DB::table('web_socket_dialog_msgs')->insert([
+            'dialog_id' => 9, 'type' => 'text', 'userid' => 2,
+            'msg' => json_encode(['text' => "第一轮方案内容\n\n[lifecycle:1:solution:aaaaaaaaaaaaaaaa]"]),
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+
+        $task = ProjectTask::find(1);
+        TaskDeliveryGate::configure($task, 2, 'solution', 3, 0);
+        $firstSnapshot = ProjectTask::find(1)->delivery_gates['solution']['proposal_snapshot'];
+        $this->assertSame('lifecycle_message', $firstSnapshot['source']);
+        $this->assertSame('aaaaaaaaaaaaaaaa', $firstSnapshot['lifecycle_version']);
+        $this->assertStringContainsString('第一轮方案内容', $firstSnapshot['content']);
+
+        DB::table('web_socket_dialog_msgs')->insert([
+            'dialog_id' => 9, 'type' => 'text', 'userid' => 2,
+            'msg' => json_encode(['text' => "第二轮修改方案\n\n[lifecycle:1:solution:bbbbbbbbbbbbbbbb]"]),
+            'created_at' => now()->addSecond(), 'updated_at' => now()->addSecond(),
+        ]);
+        TaskDeliveryGate::decide($task, 3, 'solution', 1, 'rejected', '补充回滚说明');
+        $this->assertSame($firstSnapshot, ProjectTask::find(1)->delivery_gates['solution']['proposal_snapshot']);
+
+        TaskDeliveryGate::configure(ProjectTask::find(1), 2, 'solution', 3, 2);
+        $secondSnapshot = ProjectTask::find(1)->delivery_gates['solution']['proposal_snapshot'];
+        $this->assertNotSame($firstSnapshot['proposal_version'], $secondSnapshot['proposal_version']);
+        $this->assertSame('bbbbbbbbbbbbbbbb', $secondSnapshot['lifecycle_version']);
+        TaskDeliveryGate::decide(ProjectTask::find(1), 3, 'solution', 3, 'approved', '第二轮已核对');
+
+        $history = TaskDeliveryGate::history(ProjectTask::find(1));
+        $decisions = array_values(array_filter($history, fn (array $item) => $item['action'] === 'decision'));
+        $this->assertCount(2, $decisions);
+        $this->assertSame($secondSnapshot['proposal_version'], $decisions[0]['proposal_version']);
+        $this->assertSame($firstSnapshot['proposal_version'], $decisions[1]['proposal_version']);
+        $this->assertStringContainsString('第一轮方案内容', $decisions[1]['proposal_snapshot']['content']);
+    }
+
+    public function test_legacy_solution_decision_without_snapshot_cannot_be_approved_or_backfilled(): void
+    {
+        $task = ProjectTask::find(1);
+        $task->delivery_gates = ['solution' => [
+            'reviewer_id' => 3, 'revision' => 1, 'status' => 'pending', 'evidence' => '',
+            'decided_by' => null, 'decided_at' => null,
+        ]];
+        $task->save();
+        TaskDeliveryGate::syncIndex($task->fresh());
+
+        try {
+            TaskDeliveryGate::decide($task, 3, 'solution', 1, 'approved', '旧方案审核');
+            $this->fail('A legacy solution gate without a frozen snapshot must not be approved.');
+        } catch (ApiException $exception) {
+            $this->assertSame('当前方案评审没有关联方案快照，请负责人重新发起评审', $exception->getMessage());
+        }
+
+        $task->addLog('记录任务关卡结论', ['gate_kind' => 'solution', 'gate' => $task->delivery_gates['solution']], 3);
+        $history = TaskDeliveryGate::history($task->fresh());
+        $this->assertTrue($history[0]['legacy']);
+        $this->assertNull($history[0]['proposal_snapshot']);
+    }
+
+    public function test_solution_snapshot_falls_back_to_task_title_and_description(): void
+    {
+        DB::table('project_tasks')->where('id', 1)->update(['name' => '备用方案标题', 'desc' => '备用方案说明']);
+        TaskDeliveryGate::configure(ProjectTask::find(1), 2, 'solution', 3, 0);
+
+        $snapshot = ProjectTask::find(1)->delivery_gates['solution']['proposal_snapshot'];
+        $this->assertSame('task_description', $snapshot['source']);
+        $this->assertNull($snapshot['source_message_id']);
+        $this->assertSame('备用方案标题', $snapshot['title']);
+        $this->assertSame('备用方案说明', $snapshot['content']);
+    }
+
+    public function test_changing_task_name_invalidates_pending_solution_snapshot_and_keeps_history(): void
+    {
+        TaskDeliveryGate::configure(ProjectTask::find(1), 2, 'solution', 3, 0);
+        $original = ProjectTask::find(1)->delivery_gates['solution']['proposal_snapshot'];
+        ProjectTask::find(1)->updateTask(['name' => '调整后的任务标题']);
+
+        $current = ProjectTask::find(1)->delivery_gates['solution'];
+        $this->assertSame('pending', $current['status']);
+        $this->assertNull($current['proposal_snapshot']);
+        $history = TaskDeliveryGate::history(ProjectTask::find(1));
+        $this->assertSame('invalidated', $history[0]['action']);
+        $this->assertSame($original['proposal_version'], $history[0]['proposal_version']);
+    }
+
     public function test_unapproved_solution_gate_stops_starting_work(): void
     {
         TaskDeliveryGate::configure(ProjectTask::find(1), 2, 'solution', 3, 0);

@@ -38,6 +38,7 @@ trait ProjectDeliveryDatabase
             $table->integer('column_id')->default(1);
             $table->integer('dialog_id')->default(0);
             $table->integer('flow_item_id')->default(1);
+            $table->text('desc')->default('');
             $table->integer('sort')->default(0);
             $table->string('flow_item_name')->default('start|待处理|');
             $table->string('name')->default('交付测试');
@@ -125,6 +126,15 @@ trait ProjectDeliveryDatabase
             $table->integer('userid');
             $table->string('detail');
             $table->text('record')->nullable();
+            $table->timestamps();
+        });
+        Schema::create('web_socket_dialog_msgs', function (Blueprint $table) {
+            $table->id();
+            $table->integer('dialog_id');
+            $table->string('type');
+            $table->text('msg');
+            $table->integer('userid')->default(2);
+            $table->timestamp('deleted_at')->nullable();
             $table->timestamps();
         });
         Schema::create('project_task_flow_changes', function (Blueprint $table) {

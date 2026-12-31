@@ -2,7 +2,7 @@
 
 > 此文件由 `./cmd artisan doc:api-map` 生成，勿手改。
 
-接口总数：350
+接口总数：351
 
 ## 路由规则
 
@@ -202,6 +202,7 @@ API 使用动态路由（见 `routes/web.php`），URL 段映射为控制器方�
 | api/project/execution/sync | TaskAutomationController::sync() | post | 从 GitHub 重新核验交付证据 |
 | api/project/templates/workflow | ProjectTemplateController::workflow() | get | 获取默认交付工作流 |
 | api/project/gates/lists | TaskDeliveryGateController::lists() | get | 获取任务确认关卡 |
+| api/project/gates/history | TaskDeliveryGateController::history() | get | 获取任务确认关卡评审历史 |
 | api/project/gates/save | TaskDeliveryGateController::save() | post | 配置或重新发起任务确认关卡 |
 | api/project/gates/decide | TaskDeliveryGateController::decide() | post | 记录任务确认关卡结论 |
 

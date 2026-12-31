@@ -8,7 +8,9 @@ use App\Models\ProjectTaskDeliveryGate;
 use App\Models\ProjectFlowItem;
 use App\Models\ProjectTask;
 use App\Models\ProjectTaskAutomation;
+use App\Models\ProjectLog;
 use App\Models\ProjectUser;
+use App\Models\WebSocketDialogMsg;
 use Illuminate\Support\Facades\DB;
 
 class TaskDeliveryGate
@@ -125,6 +127,13 @@ class TaskDeliveryGate
                 'decided_by' => null,
                 'decided_at' => null,
             ];
+            if ($kind === 'solution') {
+                $snapshot = self::proposalSnapshot($locked);
+                $gates[$kind]['proposal_snapshot'] = $snapshot;
+                $gates[$kind]['proposal_version'] = $snapshot['proposal_version'];
+                $gates[$kind]['proposal_sha256'] = $snapshot['sha256'];
+                $gates[$kind]['proposal_message_id'] = $snapshot['source_message_id'];
+            }
             if ($managed) {
                 $gates[$kind]['managed'] = true;
             }
@@ -171,6 +180,9 @@ class TaskDeliveryGate
                     throw new ApiException('请等待可信证据齐全并进入待验收后确认');
                 }
             }
+            if ($kind === 'solution' && $status === 'approved' && empty($gate['proposal_snapshot'])) {
+                throw new ApiException('当前方案评审没有关联方案快照，请负责人重新发起评审');
+            }
             $gates[$kind] = array_merge($gate, [
                 'revision' => $revision + 1,
                 'status' => $status,
@@ -214,7 +226,9 @@ class TaskDeliveryGate
     {
         $gates = $task->delivery_gates ?: [];
         foreach ($kinds as $kind) {
-            if (isset($gates[$kind]) && ($newRevision || $gates[$kind]['status'] !== 'pending' || !empty($gates[$kind]['managed']))) {
+            $hasSnapshot = $kind === 'solution' && !empty($gates[$kind]['proposal_snapshot']);
+            if (isset($gates[$kind]) && ($newRevision || $gates[$kind]['status'] !== 'pending'
+                || !empty($gates[$kind]['managed']) || $hasSnapshot)) {
                 $previous = $gates[$kind];
                 $gates[$kind] = array_merge($previous, [
                     'revision' => $previous['revision'] + 1,
@@ -223,10 +237,89 @@ class TaskDeliveryGate
                     'decided_by' => null,
                     'decided_at' => null,
                 ]);
+                if ($kind === 'solution') {
+                    $gates[$kind]['proposal_snapshot'] = null;
+                    $gates[$kind]['proposal_version'] = null;
+                    $gates[$kind]['proposal_sha256'] = null;
+                    $gates[$kind]['proposal_message_id'] = null;
+                }
                 $task->addLog('任务变更后重新确认关卡', ['gate_kind' => $kind, 'previous' => $previous]);
             }
         }
         $task->delivery_gates = $gates ?: null;
         self::syncIndex($task);
+    }
+
+    /** Freeze the latest lifecycle solution message, or the current task title and description. */
+    private static function proposalSnapshot(ProjectTask $task): array
+    {
+        $message = null;
+        if ($task->dialog_id) {
+            $message = WebSocketDialogMsg::whereDialogId($task->dialog_id)->whereType('text')
+                ->where('msg', 'like', '%[lifecycle:' . (int) $task->id . ':solution:%')
+                ->orderByDesc('id')->first();
+        }
+        $text = is_array($message?->msg) ? (string) ($message->msg['text'] ?? '') : '';
+        $pattern = '/\\[lifecycle:' . preg_quote((string) $task->id, '/') . ':solution:([a-f0-9]{16})\\]/';
+        $lifecycleVersion = $text !== '' && preg_match($pattern, $text, $matches) ? $matches[1] : null;
+        if (!$lifecycleVersion) {
+            $message = null;
+            $text = trim((string) $task->desc);
+        }
+        if (mb_strlen($text) > 100000) {
+            throw new ApiException('方案内容过长，请精简后重新发起评审');
+        }
+        $title = trim((string) $task->name);
+        $digest = hash('sha256', $title . "\n" . $text);
+        $summary = trim(preg_replace('/\\s+/u', ' ', strip_tags($text)) ?? $text);
+        return [
+            'schema_version' => 1,
+            'proposal_version' => substr($digest, 0, 16),
+            'sha256' => $digest,
+            'source' => $message ? 'lifecycle_message' : 'task_description',
+            'source_message_id' => $message ? (int) $message->id : null,
+            'lifecycle_version' => $lifecycleVersion,
+            'title' => $title,
+            'summary' => mb_substr($summary, 0, 600),
+            'content' => $text,
+            'captured_at' => now()->toISOString(),
+        ];
+    }
+
+    /** Return an audit timeline without substituting current content into old decisions. */
+    public static function history(ProjectTask $task, int $limit = 100): array
+    {
+        $logs = ProjectLog::whereTaskId($task->id)
+            ->whereIn('detail', ['配置任务确认关卡', '记录任务关卡结论', '任务变更后重新确认关卡'])
+            ->orderByDesc('id')->limit(max(1, min(100, $limit)))->get();
+        return $logs->map(function (ProjectLog $log): ?array {
+            $record = $log->record ?: [];
+            $kind = (string) ($record['gate_kind'] ?? '');
+            if (!array_key_exists($kind, self::KINDS)) {
+                return null;
+            }
+            $action = match ($log->detail) {
+                '配置任务确认关卡' => 'submitted',
+                '记录任务关卡结论' => 'decision',
+                default => 'invalidated',
+            };
+            $gate = $action === 'invalidated' ? ($record['previous'] ?? []) : ($record['gate'] ?? []);
+            $snapshot = is_array($gate['proposal_snapshot'] ?? null) ? $gate['proposal_snapshot'] : null;
+            return [
+                'id' => (int) $log->id,
+                'kind' => $kind,
+                'action' => $action,
+                'status' => (string) ($gate['status'] ?? ''),
+                'revision' => (int) ($gate['revision'] ?? 0),
+                'reviewer_id' => (int) ($gate['reviewer_id'] ?? 0),
+                'decided_by' => (int) ($gate['decided_by'] ?? 0),
+                'actor_id' => (int) $log->userid,
+                'evidence' => (string) ($gate['evidence'] ?? ''),
+                'created_at' => $log->created_at?->toISOString(),
+                'proposal_snapshot' => $snapshot,
+                'proposal_version' => $snapshot['proposal_version'] ?? null,
+                'legacy' => $kind === 'solution' && !$snapshot,
+            ];
+        })->filter()->values()->all();
     }
 }

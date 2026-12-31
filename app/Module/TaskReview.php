@@ -57,6 +57,9 @@ class TaskReview
             $pending = $gate['status'] === 'pending' && $open;
             $decide = $pending && $human && $role && ($role === 2 || (int) $gate['reviewer_id'] === $userId);
             $blocker = TaskDeliveryGate::approvalBlocker($kind, $record, $state, $assessment['missing']);
+            if ($kind === 'solution' && $pending && empty($gate['proposal_snapshot'])) {
+                $blocker = 'proposal';
+            }
             $row = $index->get($kind);
             $gates[$kind] = $gate + [
                 'can_approve' => $decide && !$blocker,

@@ -723,7 +723,7 @@ class ProjectTask extends AbstractModel
                 }
                 // Managed revisions already invalidate every gate in contentChanged().
                 if (!$managed) {
-                    $kinds = $nameChanged ? array_keys(TaskDeliveryGate::KINDS) : ['deployment', 'acceptance'];
+                    $kinds = ($nameChanged || $contentChanged) ? array_keys(TaskDeliveryGate::KINDS) : ['deployment', 'acceptance'];
                     TaskDeliveryGate::invalidate($this, $kinds);
                 }
             }
