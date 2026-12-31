@@ -91,7 +91,7 @@
 import ImgUpload from "../../../components/ImgUpload";
 import UserTagsModal from "../components/UserTagsModal.vue";
 import {mapState} from "vuex";
-import {getProvider, requestAccounts, requestIdentityPresentation, signMessage} from "@yeying-community/web3-bs";
+import {getProvider, requestAccounts, requestIdentityPresentation} from "@yeying-community/web3-bs";
 export default {
     components: {ImgUpload, UserTagsModal},
     data() {
@@ -251,7 +251,11 @@ export default {
                 });
                 const challengeMessage = challenge?.message || challenge?.challenge;
                 if (!challengeMessage) throw new Error('钱包绑定挑战无效');
-                const signature = await signMessage({provider, address, message: challengeMessage});
+                const signature = await provider.request({
+                    method: 'personal_sign',
+                    params: [challengeMessage, address],
+                });
+                if (typeof signature !== 'string' || !signature) throw new Error('钱包签名无效');
                 await this.$store.dispatch('call', {
                     url: 'public/auth/identity/account/verify',
                     data: {
