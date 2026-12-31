@@ -304,16 +304,18 @@ class PassportLoginFlowTest extends TestCase
         ]);
     }
 
-    public function test_identity_credential_is_verified_with_node_discovery_jwks_and_status(): void
+    public function test_identity_credential_verification_preserves_non_default_node_port(): void
     {
-        config()->set('dootask.passport_node_url', 'https://node.test');
+        $nodeUrl = 'http://127.0.0.1:18100';
+        $issuer = 'did:web:127.0.0.1:18100';
+        config()->set('dootask.passport_node_url', $nodeUrl);
         $keypair = sodium_crypto_sign_keypair();
         $publicKey = sodium_crypto_sign_publickey($keypair);
         $secretKey = sodium_crypto_sign_secretkey($keypair);
         $credentialId = 'credential-' . Str::uuid();
         $did = 'did:yeying:wid_1234567890123456789012';
         $token = JWT::encode([
-            'iss' => 'did:web:node.test',
+            'iss' => $issuer,
             'sub' => $did,
             'jti' => $credentialId,
             'iat' => time(),
@@ -325,12 +327,12 @@ class PassportLoginFlowTest extends TestCase
             ],
         ], rtrim(strtr(base64_encode($secretKey), '+/', '-_'), '='), 'EdDSA', 'node-key');
         Http::fake([
-            'https://node.test/.well-known/openid-credential-issuer' => Http::response([
-                'issuer' => 'did:web:node.test',
-                'jwks_uri' => 'https://node.test/.well-known/jwks.json',
-                'credential_status_uri' => 'https://node.test/api/v1/public/identity/credentials/status',
+            "{$nodeUrl}/.well-known/openid-credential-issuer" => Http::response([
+                'issuer' => $issuer,
+                'jwks_uri' => "{$nodeUrl}/.well-known/jwks.json",
+                'credential_status_uri' => "{$nodeUrl}/api/v1/public/identity/credentials/status",
             ]),
-            'https://node.test/.well-known/jwks.json' => Http::response([
+            "{$nodeUrl}/.well-known/jwks.json" => Http::response([
                 'keys' => [[
                     'kty' => 'OKP',
                     'crv' => 'Ed25519',
@@ -340,10 +342,10 @@ class PassportLoginFlowTest extends TestCase
                     'x' => rtrim(strtr(base64_encode($publicKey), '+/', '-_'), '='),
                 ]],
             ]),
-            'https://node.test/api/v1/public/identity/credentials/status' => Http::response([
+            "{$nodeUrl}/api/v1/public/identity/credentials/status" => Http::response([
                 'code' => 0,
                 'data' => [
-                    'issuer' => 'did:web:node.test',
+                    'issuer' => $issuer,
                     'checkedAt' => now()->toIso8601String(),
                     'nextUpdateAt' => now()->addMinutes(5)->toIso8601String(),
                     'statuses' => [$credentialId => 'active'],
@@ -357,7 +359,7 @@ class PassportLoginFlowTest extends TestCase
         Http::assertSentCount(3);
         Http::assertSent(fn ($request) => $request->method() === 'POST'
             && $request['credentials'] === [$credentialId]
-            && $request['issuer'] === 'did:web:node.test');
+            && $request['issuer'] === $issuer);
     }
 
     public function test_identity_credential_online_status_rejects_revoked_credentials(): void

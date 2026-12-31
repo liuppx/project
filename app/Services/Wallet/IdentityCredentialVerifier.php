@@ -218,7 +218,18 @@ class IdentityCredentialVerifier
         if (!is_string($host) || $host === '') {
             throw new RuntimeException('identity_node_url_invalid');
         }
-        return 'did:web:' . strtolower($host);
+        $scheme = strtolower((string)parse_url($nodeUrl, PHP_URL_SCHEME));
+        $port = parse_url($nodeUrl, PHP_URL_PORT);
+        $defaultPort = match ($scheme) {
+            'http' => 80,
+            'https' => 443,
+            default => null,
+        };
+        $authority = strtolower($host);
+        if (is_int($port) && $port !== $defaultPort) {
+            $authority .= ':' . $port;
+        }
+        return 'did:web:' . $authority;
     }
 
     private function tokenKeyId(string $token): string
