@@ -1,7 +1,21 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {matchesProposal, previousReview, proposalChanges, proposalLines, proposalReady, proposalSummary, proposalText, solutionReference}
+import {matchesProposal, previousReview, proposalChanges, proposalLines, proposalReady, proposalSummary, proposalText, proposalWaitLabel, solutionReference}
     from '../../resources/assets/js/pages/manage/components/proposalReview.mjs';
+
+test('round waits distinguish same-second decisions, revision delays and unknown history', () => {
+    const translate = (text, ...args) => {
+        for (const value of args) text = text.replace('(*)', String(value));
+        return text;
+    };
+    const label = (seconds, phase = 'review') => proposalWaitLabel({phase, seconds}, translate);
+    assert.equal(label(0), '提交至决定 · 不到 1 分钟');
+    assert.equal(label(60), '提交至决定 · 1 分钟');
+    assert.equal(label(3661, 'revision'), '退回至重提 · 1 小时 1 分钟');
+    assert.equal(label(90000), '提交至决定 · 1 天 1 小时');
+    for (const seconds of [null, -1, '10', undefined, 0.5]) assert.equal(label(seconds), '');
+    assert.equal(label(60, 'unexpected'), '');
+});
 
 function proposal(version, body) {
     return {

@@ -43,6 +43,7 @@
                             <div class="timeline-heading">
                                 <strong>{{historyTitle(item)}}</strong>
                                 <time :datetime="item.created_at">{{localTime(item.created_at)}}</time>
+                                <span v-if="item.wait" class="timeline-wait">{{waitLabel(item.wait)}}</span>
                             </div>
                             <div class="timeline-people">
                                 <span v-if="item.action === 'submitted'">{{$L('提交人')}} <UserAvatar :userid="item.actor_id" :size="18" showName/></span>
@@ -188,7 +189,7 @@ import UserSelect from "../../../components/UserSelect.vue";
 import MarkdownIt from 'markdown-it';
 import TaskProposal from './TaskProposal.vue';
 import TaskProposalDocument from './TaskProposalDocument.vue';
-import {matchesProposal, previousReview, proposalReady, proposalText, solutionReference} from './proposalReview.mjs';
+import {matchesProposal, previousReview, proposalReady, proposalText, proposalWaitLabel, solutionReference} from './proposalReview.mjs';
 
 // Review untrusted text without enabling chat actions, inline HTML or external images.
 const markdown = new MarkdownIt({html: false, breaks: true}).disable('image');
@@ -367,6 +368,7 @@ export default {
         },
         proposalVersion(snapshot) { return snapshot?.proposal_version?.slice(0, 12) || this.$L('版本未知'); },
         historyFor(kind) { return this.gateHistory.filter(item => item.kind === kind); },
+        waitLabel(wait) { return proposalWaitLabel(wait, this.$L); },
         historyTitle(item) {
             if (item.action === 'submitted') return this.$L('已提交评审');
             if (item.action === 'reassigned') return this.$L('已更换确认人');
@@ -550,6 +552,7 @@ summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
 .timeline-content { min-width: 0; flex: 1; }
 .timeline-heading, .timeline-people { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 12px; }
 .timeline-heading time, .timeline-version { font-size: 12px; opacity: .7; }
+.timeline-wait { font-size: 12px; font-variant-numeric: tabular-nums; }
 .timeline-people { margin-top: 4px; font-size: 12px; }
 .timeline-evidence { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .timeline-legacy { margin: 4px 0; color: #82600f; font-size: 12px; }

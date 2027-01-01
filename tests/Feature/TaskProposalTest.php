@@ -350,5 +350,11 @@ class TaskProposalTest extends TestCase
         TaskDeliveryGate::decide($task, 3, 'solution', 5, 'approved', '核对完成', $two['proposal_id'], $two['proposal_sha256']);
         $this->identity(2);
         $this->assertNull($inbox(2, 'all')['solution_review']);
+        $timeline = TaskDeliveryGate::history($task);
+        $this->assertSame(['phase' => 'review', 'from_id' => $timeline[4]['id'], 'seconds' => 120], $timeline[3]['wait']);
+        $this->assertArrayNotHasKey('wait', $timeline[2]);
+        $this->assertSame(['phase' => 'revision', 'from_id' => $timeline[3]['id'], 'seconds' => 180], $timeline[1]['wait']);
+        $this->assertSame(['phase' => 'review', 'from_id' => $timeline[1]['id'], 'seconds' => 0], $timeline[0]['wait']);
+        $this->assertArrayNotHasKey('wait', TaskDeliveryGate::history($task, 1)[0]);
     }
 }

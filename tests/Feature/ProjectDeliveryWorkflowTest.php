@@ -137,6 +137,27 @@ class ProjectDeliveryWorkflowTest extends TestCase
         $this->assertStringContainsString('第一轮方案内容', $decisions[1]['proposal_snapshot']['content']);
     }
 
+    public function test_round_wait_starts_at_submission_across_reassignment_but_reopening_starts_a_new_wait(): void
+    {
+        $this->freezeSecond();
+        $task = ProjectTask::findOrFail(1);
+        TaskDeliveryGate::configure($task, 2, 'solution', 3, 0);
+        $this->travel(6)->minutes();
+        TaskDeliveryGate::configure($task, 2, 'solution', 1, 1);
+        $this->travel(4)->minutes();
+        TaskDeliveryGate::decide($task, 1, 'solution', 2, 'approved', '审核完成');
+        $this->travel(1)->day();
+        TaskDeliveryGate::configure($task, 2, 'solution', 3, 3);
+        $this->travel(12)->seconds();
+        TaskDeliveryGate::decide($task, 3, 'solution', 4, 'approved', '复审完成');
+
+        $history = TaskDeliveryGate::history($task);
+        $this->assertSame(['phase' => 'review', 'from_id' => $history[4]['id'], 'seconds' => 600], $history[2]['wait']);
+        $this->assertArrayNotHasKey('wait', $history[1]);
+        $this->assertSame(['phase' => 'review', 'from_id' => $history[1]['id'], 'seconds' => 12], $history[0]['wait']);
+        $this->assertArrayNotHasKey('wait', TaskDeliveryGate::history($task, 4)[2]);
+    }
+
     public function test_preview_rechecks_the_message_and_never_publishes_a_different_proposal(): void
     {
         DB::table('project_tasks')->where('id', 1)->update(['dialog_id' => 9, 'desc' => '原任务摘要']);

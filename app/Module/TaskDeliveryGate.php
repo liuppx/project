@@ -386,7 +386,7 @@ class TaskDeliveryGate
                 fn ($query) => $query->whereNull('record->subtask->id'))
             ->whereIn('detail', ['配置任务确认关卡', '记录任务关卡结论', '任务变更后重新确认关卡', '更换方案确认人'])
             ->orderByDesc('id')->limit(max(1, min(100, $limit)))->get();
-        return $logs->map(function (ProjectLog $log): ?array {
+        $history = $logs->map(function (ProjectLog $log): ?array {
             $record = $log->record ?: [];
             $kind = (string) ($record['gate_kind'] ?? '');
             if (!array_key_exists($kind, self::KINDS)) {
@@ -416,5 +416,6 @@ class TaskDeliveryGate
                 'legacy' => $kind === 'solution' && !$snapshot,
             ];
         })->filter()->values()->all();
+        return TaskProposalTiming::annotate($history);
     }
 }

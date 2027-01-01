@@ -82,6 +82,19 @@ export function proposalReady(snapshot) {
     return snapshot?.source !== 'structured' || !!snapshot.document;
 }
 
+export function proposalWaitLabel(wait, $L) {
+    if (!Number.isSafeInteger(wait?.seconds) || wait.seconds < 0) return '';
+    const minutes = Math.floor(wait.seconds / 60);
+    let duration;
+    if (minutes >= 1440) duration = $L('(*) 天 (*) 小时', Math.floor(minutes / 1440), Math.floor(minutes / 60) % 24);
+    else if (minutes >= 60) duration = $L('(*) 小时 (*) 分钟', Math.floor(minutes / 60), minutes % 60);
+    else if (minutes > 0) duration = $L('(*) 分钟', minutes);
+    else duration = $L('不到 1 分钟');
+    if (wait.phase === 'review') return $L('提交至决定 · (*)', duration);
+    if (wait.phase === 'revision') return $L('退回至重提 · (*)', duration);
+    return '';
+}
+
 // A late or mismatched response must never be used to render another task's decision.
 export function matchesProposal(snapshot, detail, task) {
     return detail?.source === 'structured' && detail.schema_version === 2
