@@ -16,6 +16,7 @@ use App\Exceptions\ApiException;
 use App\Observers\ProjectTaskObserver;
 use Hhxsv5\LaravelS\Swoole\Task\Task;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Contracts\Database\Query\Expression;
 
 /**
  * App\Models\ProjectTask
@@ -68,7 +69,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
  * @method static \Illuminate\Database\Eloquent\Builder|ProjectTask allData($userid = null)
  * @method static \Illuminate\Database\Eloquent\Builder|ProjectTask authData($userid = null, $owner = null)
  * @method static \Illuminate\Database\Eloquent\Builder|ProjectTask betweenTime($start, $end, $type = 'taskTime')
- * @method static \Illuminate\Database\Eloquent\Builder|ProjectTask matchesTaskDetailVisibility(int $userid)
+ * @method static \Illuminate\Database\Eloquent\Builder|ProjectTask matchesTaskDetailVisibility(int|Expression $userid)
  * @method static \Illuminate\Database\Eloquent\Builder|AbstractModel cancelAppend()
  * @method static \Illuminate\Database\Eloquent\Builder|AbstractModel cancelHidden()
  * @method static \Illuminate\Database\Eloquent\Builder|AbstractModel change($array)
@@ -364,10 +365,10 @@ class ProjectTask extends AbstractModel
      * 按任务详情接口的可见性规则筛选任务。
      *
      * @param \Illuminate\Database\Eloquent\Builder $query
-     * @param int $userid
+     * @param int|Expression $userid 用户 ID 或关联查询的确认人列
      * @return \Illuminate\Database\Eloquent\Builder
      */
-    public function scopeMatchesTaskDetailVisibility($query, int $userid)
+    public function scopeMatchesTaskDetailVisibility($query, int|Expression $userid)
     {
         return $query->where(function ($query) use ($userid) {
             $query->where('project_tasks.visibility', 1)

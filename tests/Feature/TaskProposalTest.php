@@ -15,6 +15,7 @@ use App\Module\TaskDeliveryGate;
 use App\Module\TaskProposal;
 use App\Module\TaskProposalDocument;
 use App\Module\TaskReview;
+use App\Module\TaskReviewWorkbench;
 use App\Services\RequestContext;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
@@ -251,7 +252,7 @@ class TaskProposalTest extends TestCase
         $this->assertSame('pending', ProjectTask::find(1)->delivery_gates['solution']['status']);
     }
 
-    public function test_managed_task_checks_pause_revision_and_repository_and_activates_the_reviewer_inbox(): void
+    private function managedTask(): array
     {
         $version = ProjectAutomationVersion::createInstance([
             'project_id' => 1, 'base_version' => 0, 'created_by' => 1, 'status' => 'applied',
@@ -263,6 +264,12 @@ class TaskProposalTest extends TestCase
         $task = ProjectTask::findOrFail(1);
         TaskAutomation::initialize($task);
         $record = TaskAutomation::plan($task, ['risk_level' => 'high', 'reason' => '需要审核方案'], 1);
+        return [$task, $record];
+    }
+
+    public function test_managed_task_checks_pause_revision_and_repository_and_activates_the_reviewer_inbox(): void
+    {
+        [$task, $record] = $this->managedTask();
         $this->identity(2, []);
         $doc = $this->document();
         $this->denied(fn () => $this->submit($doc, 1), '任务已变化');
@@ -288,5 +295,51 @@ class TaskProposalTest extends TestCase
         $this->assertStringNotContainsString('document_paths', $event->payload);
         TaskDeliveryGate::decide($task, 1, 'solution', 2, 'approved', '符合要求', $gate['proposal_id'], $gate['proposal_sha256']);
         $this->assertSame('approved', TaskReview::summary($task->fresh(), $record, 1)['gates']['solution']['status']);
+    }
+
+    public function test_workbench_shows_the_current_decision_and_handoff_without_the_document_or_full_feedback(): void
+    {
+        [$task, $record] = $this->managedTask();
+        $doc = $this->document();
+        $doc['task_binding']['revision'] = (int) $record->revision;
+        $doc['task_binding']['repository'] = 'org/app';
+        $doc['decision_points'] = ['是否接受分批上线？', '补充问题只在详情展示'];
+        $doc['background'] = '仅在正文展示的背景';
+        $this->identity(2, []);
+        $one = $this->submit($doc, 1)['gate'];
+        $this->identity(1);
+        $inbox = fn ($user, $filter) => TaskReviewWorkbench::page($user, 1, $filter, 1)['items'][0];
+        DB::enableQueryLog();
+        $row = $inbox(1, 'review');
+        $this->assertStringNotContainsString('project_task_proposals', implode(' ', array_column(DB::getQueryLog(), 'query')));
+        DB::disableQueryLog();
+        $card = $row['solution_review'];
+        $this->assertSame('是否接受分批上线？', $card['decision_point']);
+        $this->assertSame('分批上线', $card['summary']);
+        $this->assertSame($one['proposal_id'], $card['proposal_id']);
+        $this->assertSame($one['proposal_version'], $card['proposal_version']);
+        $this->assertArrayNotHasKey('delivery_gates', $row['task']->toArray());
+        $this->assertStringNotContainsString('仅在正文展示', json_encode($row, JSON_UNESCAPED_UNICODE));
+        $this->assertStringNotContainsString('补充问题', json_encode($row, JSON_UNESCAPED_UNICODE));
+        $this->travel(2)->minutes();
+        TaskDeliveryGate::decide($task, 1, 'solution', 2, 'rejected', str_repeat('退', 300), $one['proposal_id'], $one['proposal_sha256']);
+        $this->identity(2);
+        $returned = $inbox(2, 'waiting')['solution_review'];
+        $this->assertSame(240, mb_strlen($returned['return_reason']));
+        $this->assertNotSame($card['waiting_since'], $returned['waiting_since']);
+        $this->travel(3)->minutes();
+        $preview = TaskDeliveryGate::preview($task->fresh(), 2);
+        TaskDeliveryGate::configure($task, 2, 'solution', 3, 3, $preview['preview_id']);
+        $this->assertSame($returned['waiting_since'], $inbox(2, 'waiting')['solution_review']['waiting_since']);
+        $two = $this->submit($doc + ['revision_note' => '说明灰度范围'], 4)['gate'];
+        $this->identity(3);
+        $again = $inbox(3, 'review')['solution_review'];
+        $this->assertSame('说明灰度范围', $again['revision_note']);
+        $this->assertSame([3], $again['owner_ids']);
+        $this->assertNull($again['return_reason']);
+        $this->assertNotSame($returned['waiting_since'], $again['waiting_since']);
+        TaskDeliveryGate::decide($task, 3, 'solution', 5, 'approved', '核对完成', $two['proposal_id'], $two['proposal_sha256']);
+        $this->identity(2);
+        $this->assertNull($inbox(2, 'all')['solution_review']);
     }
 }

@@ -37,14 +37,25 @@ class TaskReviewWorkbench
         $page = min(max(1, $page), $lastPage);
         $records = self::order($query, $filter)->forPage($page, self::PAGE_SIZE)->get();
         $ids = $records->pluck('task_id');
-        $tasks = ProjectTask::whereIn('id', $ids)->get(['id', 'project_id', 'name', 'delivery_gates', 'flow_item_name', 'flow_item_id'])->keyBy('id');
+        $tasks = ProjectTask::whereIn('project_tasks.id', $ids)
+            ->join('projects', 'projects.id', '=', 'project_tasks.project_id')
+            ->leftJoin('project_task_delivery_gates as solution', fn ($join) => $join
+                ->on('solution.task_id', '=', 'project_tasks.id')->where('solution.kind', 'solution'))
+            ->get(['project_tasks.id', 'project_tasks.project_id', 'project_tasks.name', 'project_tasks.delivery_gates',
+                'project_tasks.flow_item_name', 'project_tasks.flow_item_id', 'projects.userid as project_owner',
+                'solution.updated_at as solution_since', 'solution.revision as solution_revision'])->keyBy('id');
+        $owners = DB::table('project_task_users as responsible')
+            ->join('project_users as member', fn ($join) => $join->on('member.project_id', '=', 'responsible.project_id')
+                ->on('member.userid', '=', 'responsible.userid'))
+            ->whereIn('responsible.task_id', $ids)->where('responsible.owner', 1)
+            ->orderBy('responsible.id')->get(['responsible.task_id', 'responsible.userid'])->groupBy('task_id');
         $runs = ProjectAgentRun::whereIn('id', $records->pluck('run_id')->filter())->get()->keyBy('id');
         $gates = ProjectTaskDeliveryGate::whereIn('task_id', $ids)->where(function ($query) use ($userId) {
             $query->where('status', 'rejected')->orWhere(fn ($scope) => $scope->where('reviewer_id', $userId)->where('actionable', true)
                 ->where(self::currentGate(...))
                 ->whereIn('project_id', DB::table('project_users')->where('userid', $userId)->select('project_id')));
         })->get(['task_id', 'kind', 'status'])->groupBy('task_id');
-        $items = $records->map(function ($record) use ($tasks, $runs, $gates) {
+        $items = $records->map(function ($record) use ($tasks, $runs, $gates, $owners) {
             $task = $tasks->get($record->task_id);
             if (!$task) {
                 return null;
@@ -66,10 +77,12 @@ class TaskReviewWorkbench
                     : '请核对交付证据和验收条件';
             }
             $record->makeHidden(['run_id', 'workflow_key', 'waiting_since', 'failed_evidence', 'missing_check_count',
-                'reviewer_left', 'verification_error', 'verification_stale']);
+                'reviewer_left', 'solution_unavailable', 'verification_error', 'verification_stale']);
+            $task->makeHidden(['delivery_gates', 'project_owner', 'solution_since', 'solution_revision']);
             // Do not invoke task file/message/child count accessors for each row.
             return [
                 'task' => $task->setAppends([]), 'automation' => $record, 'run' => $run, 'expired' => $expired,
+                'solution_review' => self::solutionReview($task, $record, $owners->get($task->id)?->pluck('userid')->all() ?: [(int) $task->project_owner]),
                 'needs_proposal' => ($task->delivery_gates['solution']['status'] ?? null) === 'pending'
                     && empty($task->delivery_gates['solution']['proposal_snapshot']),
                 'reviews' => $indexed->where('status', 'pending')->pluck('kind')->values()->all(),
@@ -84,6 +97,41 @@ class TaskReviewWorkbench
         });
         return ['versions' => ProjectAutomation::pendingReviews($userId, $projectId), 'items' => $items->filter()->values(),
             'total' => $total, 'page' => $page, 'last_page' => $lastPage, 'filter' => $filter, 'server_time' => now()->toISOString()];
+    }
+
+    /** This is a hint about one gate. Follow-up and the full task decision are separate. */
+    private static function solutionReview(ProjectTask $task, ProjectTaskAutomation $record, array $owners): ?array
+    {
+        $gate = $task->delivery_gates['solution'] ?? null;
+        if (!$gate || !in_array($gate['status'], ['pending', 'rejected'], true)) {
+            return null;
+        }
+        $snapshot = $gate['proposal_snapshot'] ?? null;
+        $returned = $gate['status'] === 'rejected';
+        $action = match (true) {
+            $record->paused => 'check_pause',
+            (bool) $record->solution_unavailable => 'reassign_reviewer',
+            $record->workflow_key === 'blocked' && ($returned || !$snapshot) => 'unblock',
+            $returned => 'revise',
+            !$snapshot => 'submit_solution',
+            default => 'review',
+        };
+        $since = $returned ? ($gate['decided_at'] ?? null)
+            : ((int) $task->solution_revision === (int) $gate['revision'] ? $task->solution_since : null);
+        $summary = $snapshot['summary'] ?? '';
+        if (($snapshot['source'] ?? '') === 'lifecycle_message') {
+            // Never copy the comment's transport marker or a raw Markdown block to the inbox.
+            $summary = preg_match('/^\*\*推荐方案\*\*[ \t]*(.+)$/m', $snapshot['content'] ?? '', $matches) ? $matches[1] : '';
+        }
+        return [
+            'status' => $gate['status'], 'revision' => (int) $gate['revision'], 'action' => $action,
+            'owner_ids' => $action === 'review' ? [(int) $gate['reviewer_id']] : array_map('intval', $owners),
+            'waiting_since' => $since ? Carbon::parse($since)->toISOString() : null,
+            'proposal_id' => $gate['proposal_id'] ?? null, 'proposal_version' => $gate['proposal_version'] ?? null,
+            'summary' => mb_substr(trim($summary), 0, 240), 'decision_point' => $snapshot['decision_point'] ?? null,
+            'revision_note' => $snapshot['revision_note'] ?? null,
+            'return_reason' => $returned ? mb_substr($gate['evidence'] ?? '', 0, 240) : null,
+        ];
     }
 
     /** The page index includes only the viewer's approvals. A different reviewer may be next. */
@@ -166,6 +214,21 @@ class TaskReviewWorkbench
             })->selectRaw('1');
     }
 
+    /** A reviewer can stay in the project and lose access to this particular task. */
+    private static function unavailableSolutionReviewer(): Query
+    {
+        $reviewer = DB::raw(DB::connection()->getQueryGrammar()->wrap('candidate.reviewer_id'));
+        $visible = ProjectTask::matchesTaskDetailVisibility($reviewer)
+            ->whereColumn('project_tasks.id', 'candidate.task_id')->selectRaw('1');
+        return DB::table('project_task_delivery_gates as candidate')
+            ->whereColumn('candidate.task_id', 'project_task_automations.task_id')
+            ->where('candidate.kind', 'solution')->whereIn('candidate.status', ['pending', 'rejected'])
+            ->where(fn ($query) => $query->whereNotExists(DB::table('project_users')
+                ->whereColumn('project_users.project_id', 'candidate.project_id')
+                ->whereColumn('project_users.userid', 'candidate.reviewer_id')->selectRaw('1'))
+                ->orWhereNotExists($visible->toBase()))->selectRaw('1');
+    }
+
     /** Only the latest observation per kind can create a waiting item. */
     private static function currentEvidence(): Query
     {
@@ -214,6 +277,7 @@ class TaskReviewWorkbench
                     ->orWhereExists(self::failedEvidence()->selectRaw('1'))
                     ->orWhereExists(self::missingChecks()->selectRaw('1'))
                     ->orWhereExists(self::departedReviewer())
+                    ->orWhereExists(self::unavailableSolutionReviewer())
                     ->orWhere(fn ($handoff) => $handoff->where('flow.workflow_key', 'running')->where('run.status', 'succeeded'))
                     ->orWhereIn('run.status', ['waiting', 'failed', 'expired'])
                     ->orWhere(fn ($expired) => $expired->whereIn('run.status', TaskExecutionBudget::ACTIVE)->where('run.expires_at', '<=', now()));
@@ -229,6 +293,7 @@ class TaskReviewWorkbench
         $query->selectSub(self::failedEvidence()->select('observation.kind')->orderByDesc('observation.id')->limit(1), 'failed_evidence');
         $query->selectSub(self::missingChecks()->select('observation.details->missing_count')->limit(1), 'missing_check_count');
         $query->selectSub(self::departedReviewer()->limit(1), 'reviewer_left');
+        $query->selectSub(self::unavailableSolutionReviewer()->limit(1), 'solution_unavailable');
         $query->selectSub(self::staleTasks()->whereColumn('linked.task_id', 'project_task_automations.task_id'), 'verification_stale');
         $columns = $filter === 'review' ? ['assigned.since'] : ['follow_up_started_at', 'returned.since', 'run.finished_at', 'run.updated_at', 'project_task_automations.updated_at'];
         if ($filter === 'all') {

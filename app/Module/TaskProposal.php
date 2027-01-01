@@ -76,13 +76,20 @@ final class TaskProposal
 
     private static function reference(ProjectTaskProposal $proposal, array $document): array
     {
-        return [
+        $reference = [
             'schema_version' => 2, 'source' => 'structured', 'proposal_id' => (int) $proposal->id,
             'proposal_version' => substr($proposal->sha256, 0, 16), 'sha256' => $proposal->sha256,
             'submitted_by' => (int) $proposal->submitted_by, 'submitted_revision' => (int) $proposal->gate_revision,
             'title' => $proposal->title, 'summary' => mb_substr($document['recommendation'], 0, 240),
             'captured_at' => $proposal->created_at->copy()->startOfSecond()->toISOString(),
         ];
+        foreach (['decision_point' => $document['decision_points'][0] ?? null,
+            'revision_note' => $document['revision_note'] ?? null] as $field => $line) {
+            if ($line !== null) {
+                $reference[$field] = mb_substr($line, 0, 160);
+            }
+        }
+        return $reference;
     }
 
     /** Caller has checked task detail visibility. A historical document never inherits today's decision. */

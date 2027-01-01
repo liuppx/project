@@ -35,11 +35,27 @@
                     <span v-if="item.failed_evidence" class="attention">{{$L('(*)核验未通过', evidenceName(item.failed_evidence))}}</span>
                     <span v-if="item.missing_check_count" class="attention">{{$L('尚未收到 (*) 项必需检查', item.missing_check_count)}}</span>
                     <span v-if="item.state === 'blocked'" class="attention">{{$L('阻塞')}}</span>
-                    <span v-else-if="item.state === 'review' && !item.reviews.length && !item.needs_proposal">{{$L('待人工审核')}}</span>
+                    <span v-else-if="item.state === 'review' && !item.reviews.length && !item.needs_proposal && !item.solution_review">{{$L('待人工审核')}}</span>
                     <span v-if="item.run || item.automation.paused">{{runStatus(item)}}</span>
                     <time v-if="item.review_at" :datetime="item.review_at">{{$L('复查时间')}} · {{localTime(item.review_at)}}</time>
-                    <time v-else-if="item.waiting_since && (item.reviews.length || filter === 'waiting')" :datetime="item.waiting_since">{{$L('已等待 (*)', waitDuration(item.waiting_since))}}</time>
+                    <time v-if="!item.solution_review && item.waiting_since && (item.reviews.length || filter === 'waiting')" :datetime="item.waiting_since">{{$L('已等待 (*)', waitDuration(item.waiting_since))}}</time>
                     <span>v{{item.automation.revision}}</span>
+                </div>
+                <div v-if="item.solution_review" class="solution-inbox" :class="{returned: item.solution_review.status === 'rejected'}">
+                    <div class="solution-step">
+                        <strong>{{solutionAction(item.solution_review)}}</strong>
+                        <template v-if="!isMine(item.solution_review)">
+                            <UserAvatar v-for="id in item.solution_review.owner_ids.slice(0, 2)" :key="id" :userid="id" :size="18" showName/>
+                            <span v-if="item.solution_review.owner_ids.length > 2">{{$L('共(*)人', item.solution_review.owner_ids.length)}}</span>
+                        </template>
+                        <time v-if="item.solution_review.waiting_since" :datetime="item.solution_review.waiting_since" :title="localTime(item.solution_review.waiting_since)">
+                            {{$L('已等待 (*)', waitDuration(item.solution_review.waiting_since))}}
+                        </time>
+                    </div>
+                    <p v-if="item.solution_review.return_reason"><b>{{$L('退回意见')}}</b> {{item.solution_review.return_reason}}</p>
+                    <p v-else-if="item.solution_review.revision_note"><b>{{$L('本轮回应')}}</b> {{item.solution_review.revision_note}}</p>
+                    <p v-else-if="item.solution_review.decision_point"><b>{{$L('请确认')}}</b> {{item.solution_review.decision_point}}</p>
+                    <p v-else-if="item.solution_review.summary">{{item.solution_review.summary}}</p>
                 </div>
                 <div v-if="item.follow_up" class="follow-note">
                     <UserAvatar :userid="item.follow_up.owner_id" :size="20" showName/>
@@ -81,11 +97,13 @@ export default {
             items: [], versions: [], total: 0, page: 1, filter: 'auto', filterTouched: false,
             loading: false, reloadRequested: false, error: '', configVisible: false, selectedProject: 0,
             selectedTask: 0, reviewVisible: false, reviewLoading: false, reviewError: '', reviewSequence: 0,
-            summary: null, serverTime: null,
+            summary: null, serverTime: null, clockOffset: 0,
         };
     },
-    mounted() { this.load(); },
-    activated() { this.load(); },
+    mounted() { this.startClock(); this.load(); },
+    activated() { this.startClock(); this.load(); },
+    deactivated() { this.stopClock(); },
+    beforeDestroy() { this.stopClock(); },
     computed: {
         visible() { return this.total > 0 || this.versions.length > 0 || Boolean(this.error) || this.filterTouched || this.reviewVisible; },
     },
@@ -98,6 +116,24 @@ export default {
         },
     },
     methods: {
+        startClock() {
+            this.stopClock();
+            this.clock = setInterval(() => { this.serverTime = Date.now() + this.clockOffset; }, 60000);
+        },
+        stopClock() { clearInterval(this.clock); },
+        isMine(review) { return review.owner_ids.includes(Number(this.$store.state.userId)); },
+        solutionAction(review) {
+            const mine = this.isMine(review);
+            switch (review.action) {
+                case 'review': return mine ? this.$L('等你审核方案') : this.$L('等待审核方案');
+                case 'revise': return mine ? this.$L('请按意见修订方案') : this.$L('等待修订方案');
+                case 'submit_solution': return mine ? this.$L('请提交评审方案') : this.$L('等待提交方案');
+                case 'reassign_reviewer': return this.$L('需更换确认人');
+                case 'check_pause': return this.$L('请先核对暂停原因');
+                case 'unblock': return this.$L('请先解除阻塞');
+                default: return this.$L('方案评审');
+            }
+        },
         riskName(risk) { return {low: this.$L('低风险'), medium: this.$L('中风险'), high: this.$L('高风险')}[risk] || risk; },
         evidenceName(kind) { return {pr: this.$L('PR 合并'), ci: 'CI', tester: 'Tester', deployment: this.$L('部署观察')}[kind] || kind; },
         reason(item) {
@@ -184,7 +220,8 @@ export default {
                 const {data} = await this.$store.dispatch('call', {url: 'project/execution/workbench', data: {page: requestedPage, filter: requestedFilter}});
                 if (current()) {
                     this.items = data.items;
-                    this.serverTime = data.server_time ? new Date(data.server_time).getTime() : null;
+                    this.serverTime = Date.parse(data.server_time) || Date.now();
+                    this.clockOffset = this.serverTime - Date.now();
                     this.versions = data.versions;
                     this.total = data.total;
                     this.page = data.page;
@@ -220,6 +257,16 @@ li { padding: 12px 0; border-top: 1px solid rgba(128,128,128,.15); }
 .task-link:hover { text-decoration: underline; }
 .task-link:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 .review-label { padding: 1px 7px; border-radius: 4px; color: #815300; background: rgba(255, 193, 7, .14); }
+.solution-inbox { margin-top: 8px; padding-left: 10px; border-left: 2px solid #288565; overflow-wrap: anywhere; }
+.solution-step { display: flex; align-items: center; gap: 4px 8px; flex-wrap: wrap; font-size: 13px; }
+.solution-step strong { color: #14664b; }
+.solution-step time { font-size: 12px; font-variant-numeric: tabular-nums; opacity: .8; }
+.solution-inbox p { font-size: 13px; line-height: 1.55; }
+.solution-inbox b { font-weight: 500; opacity: .8; margin-right: 4px; }
+.solution-inbox.returned { border-color: #c66a29; }
+.returned strong { color: #964318; }
+body.dark-mode-reverse .solution-step strong { color: #70d1af; }
+body.dark-mode-reverse .returned strong { color: #ffb77e; }
 .attention { font-weight: 600; color: #b43727; }
 li p { margin: 4px 0; overflow-wrap: anywhere; white-space: pre-wrap; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .follow-note p { min-width: 120px; flex: 1; }
