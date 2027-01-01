@@ -6,28 +6,21 @@
             <div v-for="row in rows" :key="row.kind" class="gate-row">
                 <div class="gate-heading">
                     <strong>{{gateName(row.kind)}}</strong>
-                    <span :class="row.gate.status">{{row.gate.blocker ? $L('等待条件') : statusName(row.gate.status)}}</span>
+                    <span :class="row.gate.status">{{row.gate.blocker === 'proposal' ? $L('待发起') : row.gate.blocker ? $L('等待条件') : statusName(row.gate.status)}}</span>
                     <UserAvatar :userid="row.gate.reviewer_id" :size="20" showName/>
                     <span v-if="row.gate.needs_reassignment" class="rejected">{{$L('需更换确认人')}}</span>
                     <Button v-if="canDecide(row.gate)" size="small" type="primary"
                             :disabled="saving || loading" @click="openDecision(row.kind)">
                         {{$L('记录关卡结论')}}
                     </Button>
-                    <Button v-if="canConfigure" size="small" type="text" :disabled="saving || loading" @click="openConfiguration(row.kind)">
-                        {{row.gate.status === 'pending' ? $L('更换确认人') : $L('重新发起')}}
+                    <Button v-if="canConfigure" size="small" :type="row.gate.blocker === 'proposal' ? 'primary' : 'text'" :disabled="saving || loading" @click="openConfiguration(row.kind)">
+                        {{row.kind === 'solution' ? solutionAction : row.gate.status === 'pending' ? $L('更换确认人') : $L('重新发起')}}
                     </Button>
                 </div>
                 <p v-if="row.gate.blocker" class="gate-hint">{{blockerName(row.gate.blocker)}}</p>
-                <div v-if="row.kind === 'solution' && row.gate.proposal_snapshot" class="proposal-overview">
-                    <div class="proposal-overview-heading">
-                        <strong>{{$L('方案概况')}}</strong>
-                        <span>{{$L('方案版本')}} {{proposalVersion(row.gate.proposal_snapshot)}}</span>
-                        <Button size="small" type="text" @click="openSnapshot(row.gate.proposal_snapshot)">{{$L('查看方案详情')}}</Button>
-                    </div>
-                    <p>{{row.gate.proposal_snapshot.title}}</p>
-                    <p class="proposal-summary">{{row.gate.proposal_snapshot.summary || $L('方案内容为空')}}</p>
-                </div>
-                <p v-if="row.gate.evidence" class="gate-evidence">{{row.gate.evidence}}</p>
+                <TaskProposal v-if="row.kind === 'solution' && row.gate.proposal_snapshot" class="proposal-overview"
+                              :snapshot="row.gate.proposal_snapshot" :previous="previousSolution" @open="openSnapshot"/>
+                <p v-if="row.gate.evidence && !historyFor(row.kind).some(item => item.revision === row.gate.revision && item.action === 'decision')" class="gate-evidence">{{row.gate.evidence}}</p>
                 <div v-if="row.gate.decided_by" class="gate-heading gate-hint-note">
                     {{$L('确认记录')}}
                     <UserAvatar :userid="row.gate.decided_by" :size="20" showName/>
@@ -40,7 +33,7 @@
                         <div class="timeline-content">
                             <div class="timeline-heading">
                                 <strong>{{historyTitle(item)}}</strong>
-                                <time>{{item.created_at}}</time>
+                                <time :datetime="item.created_at">{{localTime(item.created_at)}}</time>
                             </div>
                             <div class="timeline-people">
                                 <span v-if="item.action === 'submitted'">{{$L('提交人')}} <UserAvatar :userid="item.actor_id" :size="18" showName/></span>
@@ -54,10 +47,14 @@
                         </div>
                     </div>
                 </div>
-                <p v-else-if="historyLoading" class="gate-hint">{{$L('正在加载评审历史')}}</p>
             </div>
+            <p v-if="historyLoading" class="gate-hint" role="status">{{$L('正在加载评审历史')}}</p>
+            <Alert v-else-if="historyError" type="warning">
+                {{historyError}}
+                <Button type="text" size="small" @click="loadHistory">{{$L('重新读取')}}</Button>
+            </Alert>
             <Button v-if="canConfigure && !review" size="small" icon="md-add" @click="openConfiguration()">{{$L('配置确认关卡')}}</Button>
-            <Button v-if="!review" size="small" type="text" :loading="loading" @click="loadGates">{{$L('刷新')}}</Button>
+            <Button v-if="!review" size="small" type="text" :loading="loading" @click="refresh">{{$L('刷新')}}</Button>
         </details>
         <Modal v-model="configureVisible" :title="configurationTitle" :mask-closable="false" :closable="!saving">
             <Form label-position="top" @submit.native.prevent>
@@ -69,13 +66,24 @@
                         <option value="acceptance">{{$L('最终验收')}}</option>
                     </select>
                 </FormItem>
+                <template v-if="configuration.kind === 'solution'">
+                    <p v-if="previewLoading" role="status">{{$L('正在读取待提交的方案')}}</p>
+                    <template v-else-if="preview">
+                        <TaskProposal :snapshot="preview.proposal" :previous="previewPrevious" @open="openSnapshot"/>
+                        <Alert v-if="preview.proposal.source === 'task_description'" type="warning">
+                            {{$L('未找到任务讨论方案。本次仅提交任务标题和摘要，请先核对是否足以评审。')}}
+                        </Alert>
+                    </template>
+                    <Button size="small" type="text" :disabled="saving || previewLoading" @click="loadPreview">{{$L('重新预览')}}</Button>
+                </template>
                 <FormItem :label="$L('关卡确认人')">
                     <div class="gate-heading">
                         <UserSelect ref="reviewer" v-model="configuration.reviewers" :multiple-max="1" :project-id="task.project_id" avatar-name :add-icon="false"/>
                         <Button size="small" @click="$refs.reviewer.onSelection()">{{$L('选择成员')}}</Button>
                     </div>
                 </FormItem>
-                <p>{{$L('重新发起会保留历史日志，并将当前关卡设为待确认。')}}</p>
+                <p v-if="configuration.kind === 'solution'">{{$L('发起后，确认人将审核此版本。后续讨论不会改变已提交的方案。')}}</p>
+                <p v-else>{{$L('重新发起会保留历史日志，并将当前关卡设为待确认。')}}</p>
             </Form>
             <Alert v-if="saveError" type="error">
                 <span>{{saveError}}</span>
@@ -83,7 +91,7 @@
             </Alert>
             <div slot="footer">
                 <Button :disabled="saving" @click="configureVisible = false">{{$L('取消')}}</Button>
-                <Button type="primary" :disabled="!configuration.reviewers[0]" :loading="saving" @click="saveConfiguration">{{$L('保存')}}</Button>
+                <Button type="primary" :disabled="!validConfiguration" :loading="saving" @click="saveConfiguration">{{configuration.kind === 'solution' ? $L('确认发起') : $L('保存')}}</Button>
             </div>
         </Modal>
         <Modal v-model="decisionVisible" :title="gateName(decision.kind) || $L('记录关卡结论')" :mask-closable="false" :closable="!saving">
@@ -93,22 +101,14 @@
                 <p v-if="decision.environment">{{$L('部署环境')}} · {{decision.environment}}</p>
                 <code v-if="decision.sha">{{decision.sha}}</code>
             </div>
-            <div v-if="decision.kind === 'solution'" class="proposal-review-card">
-                <div class="proposal-review-heading">
-                    <div>
-                        <strong>{{$L('方案概况')}}</strong>
-                        <span v-if="decision.proposalSnapshot">{{$L('方案版本')}} {{proposalVersion(decision.proposalSnapshot)}}</span>
-                    </div>
-                    <Button v-if="decision.proposalSnapshot" size="small" type="text" @click="openSnapshot(decision.proposalSnapshot)">{{$L('查看方案详情')}}</Button>
+            <template v-if="decision.proposalSnapshot">
+                <TaskProposal class="proposal-review-card" :snapshot="decision.proposalSnapshot"
+                              :previous="decisionPrevious" @open="openSnapshot"/>
+                <div class="proposal-flow" :aria-label="$L('评审结论的影响')" role="group">
+                    <span :class="{selected: decision.status === 'approved'}">{{$L('通过')}} → {{$L('解除方案关卡')}}</span>
+                    <span :class="{selected: decision.status === 'rejected'}">{{$L('退回')}} → {{$L('负责人修改后重审')}}</span>
                 </div>
-                <p v-if="decision.proposalSnapshot">{{decision.proposalSnapshot.summary || decision.proposalSnapshot.title}}</p>
-                <Alert v-else type="warning">{{$L('此关卡在升级前发起，未保存方案快照。请负责人重新发起评审，再进行通过审批。')}}</Alert>
-                <div class="proposal-flow" role="img" :aria-label="$L('方案快照、人工评审、通过或退回的评审流程')">
-                    <span>{{$L('方案快照')}}</span><i aria-hidden="true">→</i>
-                    <span>{{$L('人工评审')}}</span><i aria-hidden="true">→</i>
-                    <span>{{$L('通过或退回')}}</span>
-                </div>
-            </div>
+            </template>
             <Alert v-if="decision.blocker" type="warning">{{blockerName(decision.blocker)}}</Alert>
             <Form label-position="top" @submit.native.prevent>
                 <FormItem :label="$L('结论')">
@@ -118,8 +118,11 @@
                     </RadioGroup>
                 </FormItem>
                 <FormItem :label="$L('结论与证据')">
-                    <textarea v-model="decision.evidence" class="ivu-input" :aria-label="$L('结论与证据')" :rows="4" :maxlength="10000"
+                    <textarea v-model="decision.evidence" class="ivu-input" :aria-label="$L('结论与证据')" :rows="4" :maxlength="evidenceLimit"
                            :placeholder="decision.status === 'rejected' ? $L('说明需要补充什么，以及再次审核的条件') : $L('填写核验结果和依据')"></textarea>
+                    <p v-if="solutionReference">{{$L('通过时将自动附上方案标识 (*)', solutionReference)}}</p>
+                    <p v-if="decision.evidence.length > evidenceLimit" role="alert">{{$L('请将依据缩短至 (*) 字以内', evidenceLimit)}}</p>
+                    <p v-if="referenceConflict" role="alert">{{$L('请移除手填的方案标识，系统会自动关联本轮方案。')}}</p>
                 </FormItem>
             </Form>
             <Alert v-if="saveError" type="error">
@@ -137,11 +140,16 @@
             <div v-if="snapshot" class="snapshot-detail">
                 <div class="snapshot-meta">
                     <span>{{$L('方案版本')}} {{proposalVersion(snapshot)}}</span>
-                    <span>{{$L('方案来源')}} {{snapshot.source === 'lifecycle_message' ? $L('任务讨论方案') : $L('任务标题与说明')}}</span>
+                    <span>{{$L('方案来源')}} {{snapshot.source === 'lifecycle_message' ? $L('任务讨论方案') : $L('任务标题与摘要')}}</span>
                     <span v-if="snapshot.source_message_id">{{$L('来源消息')}} #{{snapshot.source_message_id}}</span>
-                    <span>{{snapshot.captured_at}}</span>
+                    <span>{{snapshot.captured_at ? localTime(snapshot.captured_at) : $L('提交前预览')}}</span>
                 </div>
-                <DialogMarkdown :text="snapshot.content || ''" />
+                <div v-if="snapshot.content" class="markdown-body dialog-markdown" v-html="snapshotHtml"></div>
+                <p v-else>{{$L('方案内容为空')}}</p>
+                <details v-if="snapshot.content">
+                    <summary>{{$L('查看原文与版本标识')}}</summary>
+                    <pre>{{snapshot.content}}</pre>
+                </details>
             </div>
         </Modal>
     </div>
@@ -150,11 +158,22 @@
 <script>
 import {mapState} from "vuex";
 import UserSelect from "../../../components/UserSelect.vue";
-import DialogMarkdown from "./DialogMarkdown.vue";
+import MarkdownIt from 'markdown-it';
+import TaskProposal from './TaskProposal.vue';
+import {previousReview, proposalText, solutionReference} from './proposalReview.mjs';
+
+// Review untrusted text without enabling chat actions, inline HTML or external images.
+const markdown = new MarkdownIt({html: false, breaks: true}).disable('image');
+markdown.validateLink = url => /^https?:\/\//i.test(url);
+markdown.renderer.rules.link_open = (tokens, index, options, env, renderer) => {
+    tokens[index].attrSet('target', '_blank');
+    tokens[index].attrSet('rel', 'noopener noreferrer');
+    return renderer.renderToken(tokens, index, options);
+};
 
 export default {
     name: 'TaskDeliveryGates',
-    components: {UserSelect, DialogMarkdown},
+    components: {UserSelect, TaskProposal},
     props: {
         task: {type: Object, required: true},
         readonly: {type: Boolean, default: false},
@@ -164,6 +183,7 @@ export default {
         return {
             loadedGates: {}, gateHistory: [], loadSequence: 0, historySequence: 0, loading: false, historyLoading: false, saving: false, saveError: '',
             configureVisible: false, decisionVisible: false, snapshotVisible: false, snapshot: null,
+            preview: null, previewLoading: false, previewSequence: 0, historyError: '',
             configuration: {kind: 'solution', reviewers: [], revision: 0},
             decision: {kind: '', revision: 0, status: '', evidence: ''},
         };
@@ -171,12 +191,25 @@ export default {
     computed: {
         ...mapState(['userId', 'cacheProjects']),
         gates() { return this.review ? this.review.gates : this.loadedGates; },
-        configurationTitle() {
-            if (this.configuration.kind !== 'solution') return this.$L('配置确认关卡');
+        snapshotHtml() { return this.snapshot ? markdown.render(proposalText(this.snapshot)) : ''; },
+        previousSolution() {
             const gate = this.gates.solution;
-            if (!gate || gate.status === 'pending' && !gate.proposal_snapshot) return this.$L('发起方案评审');
-            if (gate.status !== 'pending') return this.$L('重新发起方案评审');
-            return this.$L('更换关卡确认人');
+            if (!gate?.proposal_snapshot) return null;
+            return previousReview(this.gateHistory, gate.status === 'pending' ? gate.revision : gate.revision - 1);
+        },
+        previewPrevious() { return previousReview(this.gateHistory, this.configuration.revision + 1); },
+        decisionPrevious() { return previousReview(this.gateHistory, this.decision.revision); },
+        solutionAction() {
+            const gate = this.gates.solution;
+            if (!gate || gate.status === 'pending' && !gate.proposal_snapshot && !previousReview(this.gateHistory, gate.revision + 1)) return this.$L('发起方案评审');
+            return gate.status === 'pending' && gate.proposal_snapshot ? this.$L('更新方案或确认人') : this.$L('重新发起方案评审');
+        },
+        configurationTitle() {
+            return this.configuration.kind === 'solution' ? this.solutionAction : this.$L('配置确认关卡');
+        },
+        validConfiguration() {
+            return this.canConfigure && !!this.configuration.reviewers[0] &&
+                (this.configuration.kind !== 'solution' || (!!this.preview?.preview_id && !this.previewLoading));
         },
         rows() {
             const rows = ['solution', 'deployment', 'acceptance'].filter(kind => this.gates[kind]).map(kind => ({kind, gate: this.gates[kind]}));
@@ -193,8 +226,15 @@ export default {
             if (this.readonly || this.task.complete_at || this.task.archived_at) return false;
             return this.review ? this.review.permissions.configure_gates : this.projectManager || this.taskOwner;
         },
+        solutionReference() {
+            return this.decision.status === 'approved' ? solutionReference(this.decision.proposalSnapshot) : '';
+        },
+        evidenceLimit() { return this.solutionReference ? 10000 - this.solutionReference.length - 2 : 10000; },
+        referenceConflict() {
+            return !!this.solutionReference && /\bsolution:[a-f0-9]{16}\b/.test(this.decision.evidence);
+        },
         validDecision() {
-            return this.decision.evidence.trim() && (this.decision.status === 'rejected' || (this.decision.allowApproval && this.decision.status === 'approved'));
+            return !this.referenceConflict && this.decision.evidence.length <= this.evidenceLimit && this.decision.evidence.trim() && (this.decision.status === 'rejected' || (this.decision.allowApproval && this.decision.status === 'approved'));
         },
     },
     watch: {
@@ -203,16 +243,20 @@ export default {
             handler() {
                 this.loadedGates = {};
                 this.gateHistory = [];
+                this.previewSequence++;
+                this.preview = this.snapshot = null;
+                this.snapshotVisible = this.previewLoading = false;
                 this.configureVisible = false;
                 this.decisionVisible = false;
                 this.loadGates();
                 this.loadHistory();
             },
         },
-        'task.updated_at'() { this.loadGates(); },
+        'task.updated_at'() { this.loadGates(); this.loadHistory(); },
         review() { this.loadHistory(); },
     },
     methods: {
+        localTime(value) { return value ? $A.newDateString(new Date(value), 'YYYY-MM-DD HH:mm') : ''; },
         gateName(kind) {
             return {solution: this.$L('方案评审'), deployment: this.$L('部署确认'), acceptance: this.$L('最终验收')}[kind];
         },
@@ -224,7 +268,7 @@ export default {
                 target: this.$L('关联目标提交后可确认部署'),
                 evidence: this.$L('待当前版本的必需证据全部通过'),
                 workflow: this.$L('进入待验收后可确认'),
-                proposal: this.$L('当前方案评审没有关联方案快照，请负责人重新发起评审'),
+                proposal: this.$L('负责人发起方案评审后，确认人即可查看方案并给出结论。'),
             }[code];
         },
         proposalVersion(snapshot) { return snapshot?.proposal_version?.slice(0, 12) || this.$L('版本未知'); },
@@ -235,8 +279,8 @@ export default {
             return item.status === 'approved' ? this.$L('评审通过') : item.status === 'rejected' ? this.$L('评审退回') : this.$L('已记录评审结论');
         },
         canDecide(gate) {
-            if (this.readonly || this.task.complete_at || this.task.archived_at || gate.status !== 'pending') return false;
-            const allowed = this.review ? (gate.can_approve || gate.can_reject) && (!gate.blocker || (gate.blocker === 'proposal' && gate.can_reject))
+            if (this.readonly || this.task.complete_at || this.task.archived_at || gate.status !== 'pending' || gate.blocker) return false;
+            const allowed = this.review ? gate.can_approve || gate.can_reject
                 : this.projectManager || Number(gate.reviewer_id) === Number(this.userId);
             return allowed;
         },
@@ -259,11 +303,15 @@ export default {
             const sequence = ++this.historySequence;
             if (!taskId) return;
             this.historyLoading = true;
+            this.historyError = '';
             try {
                 const {data} = await this.$store.dispatch('call', {url: 'project/gates/history', data: {task_id: taskId}});
                 if (sequence === this.historySequence && this.task.id === taskId) this.gateHistory = data || [];
             } catch ({msg}) {
-                if (sequence === this.historySequence) $A.messageError(msg);
+                if (sequence === this.historySequence) {
+                    this.gateHistory = [];
+                    this.historyError = msg || this.$L('加载失败');
+                }
             } finally {
                 if (sequence === this.historySequence) this.historyLoading = false;
             }
@@ -274,9 +322,33 @@ export default {
             this.snapshotVisible = true;
         },
         selectKind(kind) {
+            this.previewSequence++;
+            this.preview = null;
+            this.previewLoading = false;
+            this.saveError = '';
             const gate = this.gates[kind];
             this.configuration.reviewers = gate ? [gate.reviewer_id] : [];
             this.configuration.revision = gate?.revision || 0;
+            if (kind === 'solution') this.loadPreview();
+        },
+        async loadPreview() {
+            const sequence = ++this.previewSequence;
+            this.preview = null;
+            this.saveError = '';
+            this.previewLoading = true;
+            try {
+                const {data} = await this.$store.dispatch('call', {url: 'project/gates/preview', data: {task_id: this.task.id}});
+                if (sequence !== this.previewSequence) return;
+                if (data.revision !== this.configuration.revision) {
+                    this.saveError = this.$L('关卡已更新，请刷新后重试');
+                    return;
+                }
+                this.preview = data;
+            } catch ({msg}) {
+                if (sequence === this.previewSequence) this.saveError = msg || this.$L('加载失败');
+            } finally {
+                if (sequence === this.previewSequence) this.previewLoading = false;
+            }
         },
         openConfiguration(kind = 'solution') {
             this.saveError = '';
@@ -297,17 +369,19 @@ export default {
             this.decisionVisible = true;
         },
         saveConfiguration() {
-            if (!this.canConfigure || !this.configuration.reviewers[0]) return;
+            if (!this.validConfiguration) return;
             return this.save('save', {
                 kind: this.configuration.kind,
                 revision: this.configuration.revision,
                 reviewer_id: this.configuration.reviewers[0],
+                ...(this.configuration.kind === 'solution' ? {preview_id: this.preview.preview_id} : {}),
             });
         },
         saveDecision() {
             if (!this.validDecision) return;
             const {kind, revision, status, evidence} = this.decision;
-            return this.save('decide', {kind, revision, status, evidence: evidence.trim()});
+            const reference = this.solutionReference ? '\n\n' + this.solutionReference : '';
+            return this.save('decide', {kind, revision, status, evidence: evidence.trim() + reference});
         },
         refresh() {
             this.decisionVisible = this.configureVisible = false;
@@ -334,7 +408,10 @@ export default {
                 $A.messageSuccess(msg);
                 this.$emit('on-update');
             } catch ({msg}) {
-                if (this.task.id === taskId) this.saveError = msg || this.$L('保存失败');
+                if (this.task.id === taskId) {
+                    if (action === 'save') this.preview = null;
+                    this.saveError = msg || this.$L('保存失败');
+                }
             } finally {
                 this.saving = false;
             }
@@ -357,13 +434,12 @@ summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
 .gate-evidence, .decision-target { white-space: pre-wrap; overflow-wrap: anywhere; }
 .gate-evidence { margin: 6px 0; }
 .decision-target { margin-bottom: 12px; }
-.proposal-overview, .proposal-review-card { margin: 10px 0; padding: 12px; border: 1px solid rgba(128,128,128,.2); border-radius: 6px; background: rgba(128,128,128,.04); }
-.proposal-overview-heading, .proposal-review-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
-.proposal-overview-heading span, .proposal-review-heading span, .snapshot-meta { font-size: 12px; opacity: .75; }
-.proposal-summary { margin: 6px 0 0; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; }
-.proposal-flow { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
-.proposal-flow span { padding: 6px 10px; border: 1px solid rgba(128,128,128,.24); border-radius: 18px; font-size: 12px; }
-.proposal-flow i { font-style: normal; opacity: .65; }
+.proposal-flow { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; }
+.proposal-flow span { flex: 1 1 170px; border: 1px solid rgba(128,128,128,.25); border-radius: 6px; padding: 6px 10px; text-align: center; }
+.proposal-flow .selected { border-color: currentColor; font-weight: 600; }
+.snapshot-detail { overflow-wrap: anywhere; }
+.snapshot-detail pre { white-space: pre-wrap; max-height: 45vh; overflow: auto; }
+.snapshot-detail details { margin-top: 16px; }
 .gate-timeline { margin-top: 14px; padding-top: 10px; border-top: 1px solid rgba(128,128,128,.18); }
 .timeline-item { position: relative; display: flex; gap: 10px; padding: 10px 0 4px; }
 .timeline-dot { flex: 0 0 9px; height: 9px; margin: 5px 0 0 3px; border-radius: 50%; background: #8b8b8b; }
@@ -375,5 +451,5 @@ summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
 .timeline-people { margin-top: 4px; font-size: 12px; }
 .timeline-evidence { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .timeline-legacy { margin: 4px 0; color: #82600f; font-size: 12px; }
-.snapshot-meta { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-bottom: 12px; }
+.snapshot-meta { font-size: 12px; opacity: .8; display: flex; flex-wrap: wrap; gap: 6px 16px; margin-bottom: 12px; }
 </style>

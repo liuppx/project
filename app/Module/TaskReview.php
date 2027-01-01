@@ -115,6 +115,7 @@ class TaskReview
             $record->paused => 'check_pause',
             in_array('rejected', array_column($gates, 'status'), true) => 'revise',
             in_array(true, array_column($gates, 'needs_reassignment'), true) => 'reassign_reviewer',
+            ($gates['solution']['blocker'] ?? null) === 'proposal' => 'submit_solution',
             in_array('unverified', array_column($assessment['evidence'], 'status'), true) => 'sync_github',
             ($assessment['evidence']['ci']['facts']['missing_count'] ?? 0) > 0 => 'check_evidence',
             in_array('failed', array_column($assessment['evidence'], 'status'), true) => 'check_evidence',

@@ -96,6 +96,7 @@ export default {
             return {
                 reassign: this.$L('跟进人已无法查看任务，请重新指派'),
                 reassign_reviewer: this.$L('请更换无法查看任务的确认人'),
+                submit_solution: this.$L('核对方案内容，选择确认人并发起评审'),
                 check_pause: this.$L('核对暂停原因，确认可以继续后再恢复'),
                 revise: this.$L('按退回意见补充依据后重新发起'),
                 sync_github: this.$L('检查 GitHub 集成并重新核验'),

@@ -7,6 +7,7 @@ use App\Models\User;
 use App\Module\Base;
 use App\Module\TaskDeliveryGate;
 use App\Module\TaskReview;
+use App\Exceptions\ApiException;
 use Illuminate\Support\Facades\Request;
 
 class TaskDeliveryGateController extends AbstractController
@@ -33,13 +34,25 @@ class TaskDeliveryGateController extends AbstractController
         return Base::retSuccess('success', TaskDeliveryGate::history($task));
     }
 
+    /** @api {get} api/project/gates/preview 预览待提交的评审方案 */
+    public function preview()
+    {
+        $user = User::auth();
+        $task = ProjectTask::userTask((int) Request::input('task_id'));
+        return Base::retSuccess('success', TaskDeliveryGate::preview($task, $user->userid));
+    }
+
     /** @api {post} api/project/gates/save 配置或重新发起任务确认关卡 */
     public function save()
     {
         $user = User::auth();
         $task = ProjectTask::userTask((int) Request::input('task_id'));
+        $previewId = Request::input('preview_id');
+        if (Request::has('preview_id') && (!is_string($previewId) || Request::input('kind') !== 'solution')) {
+            throw new ApiException('参数错误');
+        }
         $gates = TaskDeliveryGate::configure($task, $user->userid, (string) Request::input('kind'),
-            (int) Request::input('reviewer_id'), (int) Request::input('revision'));
+            (int) Request::input('reviewer_id'), (int) Request::input('revision'), $previewId);
         return Base::retSuccess('保存成功', $gates);
     }
 

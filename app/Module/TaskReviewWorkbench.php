@@ -70,6 +70,8 @@ class TaskReviewWorkbench
             // Do not invoke task file/message/child count accessors for each row.
             return [
                 'task' => $task->setAppends([]), 'automation' => $record, 'run' => $run, 'expired' => $expired,
+                'needs_proposal' => ($task->delivery_gates['solution']['status'] ?? null) === 'pending'
+                    && empty($task->delivery_gates['solution']['proposal_snapshot']),
                 'reviews' => $indexed->where('status', 'pending')->pluck('kind')->values()->all(),
                 'rejected' => $indexed->where('status', 'rejected')->pluck('kind')->values()->all(),
                 'state' => $state, 'follow_up' => TaskFollowUp::describe($record), 'failed_evidence' => $record->failed_evidence,
@@ -109,7 +111,10 @@ class TaskReviewWorkbench
 
     private static function currentGate(Builder|Query $gate): void
     {
-        $gate->where('kind', '!=', 'acceptance')->orWhereNotIn('task_id', self::staleTasks(true));
+        $gate->where(fn ($q) => $q->where('kind', '!=', 'acceptance')->orWhereNotIn('task_id', self::staleTasks(true)))
+            // Older indexes marked a proposal as actionable before its first submission.
+            ->where(fn ($q) => $q->where('kind', '!=', 'solution')->orWhereIn('task_id',
+                DB::table('project_tasks')->whereNotNull('delivery_gates->solution->proposal_snapshot')->select('id')));
     }
 
     private static function scope(int $userId, int $projectId): Builder
@@ -201,6 +206,8 @@ class TaskReviewWorkbench
             'running' => $query->where('paused', false)->whereIn('run.status', ['queued', 'running'])->where('run.expires_at', '>', now()),
             'waiting' => $query->where(function ($waiting) {
                 $waiting->whereNotNull('follow_up_owner_id')->orWhereNotNull('returned.task_id')
+                    ->orWhere(fn ($q) => $q->where('project_tasks.delivery_gates->solution->status', 'pending')
+                        ->whereNull('project_tasks.delivery_gates->solution->proposal_snapshot'))
                     ->orWhere('paused', true)->orWhereIn('flow.workflow_key', ['blocked', 'review'])
                     ->orWhereNotNull('next_review_at')->orWhereNotNull('verification.last_error')
                     ->orWhereIn('project_task_automations.task_id', self::staleTasks())

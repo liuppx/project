@@ -137,6 +137,63 @@ class ProjectDeliveryWorkflowTest extends TestCase
         $this->assertStringContainsString('第一轮方案内容', $decisions[1]['proposal_snapshot']['content']);
     }
 
+    public function test_preview_rechecks_the_message_and_never_publishes_a_different_proposal(): void
+    {
+        DB::table('project_tasks')->where('id', 1)->update(['dialog_id' => 9, 'desc' => '原任务摘要']);
+        $task = ProjectTask::findOrFail(1);
+        $preview = TaskDeliveryGate::preview($task, 2);
+        $this->assertSame('原任务摘要', $preview['proposal']['content']);
+        $this->assertArrayNotHasKey('captured_at', $preview['proposal']);
+        $this->assertSame(0, $preview['revision']);
+        $message = ['dialog_id' => 9, 'type' => 'text', 'userid' => 2,
+            'msg' => json_encode(['text' => "原方案\n[lifecycle:1:solution:aaaaaaaaaaaaaaaa]"])];
+        $first = DB::table('web_socket_dialog_msgs')->insertGetId($message);
+        $stale = [$preview, TaskDeliveryGate::preview($task, 2)];
+        DB::table('web_socket_dialog_msgs')->where('id', $first)->update([
+            'msg' => json_encode(['text' => "修改的方案\n[lifecycle:1:solution:aaaaaaaaaaaaaaaa]"]),
+        ]);
+        $stale[] = TaskDeliveryGate::preview($task, 2);
+        $last = DB::table('web_socket_dialog_msgs')->insertGetId($message);
+        foreach ($stale as $old) {
+            try {
+                TaskDeliveryGate::configure($task, 2, 'solution', 3, 0, $old['preview_id']);
+                $this->fail('A changed source or body must invalidate the preview.');
+            } catch (ApiException $exception) {
+                $this->assertStringContainsString('重新预览', $exception->getMessage());
+            }
+        }
+        $this->assertNull($task->fresh()->delivery_gates);
+        $this->assertSame([], TaskDeliveryGate::history($task));
+        $current = TaskDeliveryGate::preview($task, 2);
+        $gate = TaskDeliveryGate::configure($task, 2, 'solution', 3, 0, $current['preview_id'])['solution'];
+        $this->assertSame($last, $gate['proposal_message_id']);
+        $this->assertSame($current['proposal']['sha256'], $gate['proposal_sha256']);
+        $this->assertCount(1, TaskDeliveryGate::history($task));
+    }
+
+    public function test_preview_requires_configuration_rights(): void
+    {
+        $this->expectException(ApiException::class);
+        $this->expectExceptionMessage('仅限项目或任务负责人操作');
+        TaskDeliveryGate::preview(ProjectTask::findOrFail(1), 3);
+    }
+
+    public function test_each_subtask_has_its_own_solution_timeline(): void
+    {
+        $parent = ProjectTask::findOrFail(1);
+        TaskDeliveryGate::configure($parent, 2, 'solution', 3, 0);
+        foreach ([2, 3] as $id) {
+            DB::table('project_tasks')->insert(['id' => $id, 'parent_id' => 1, 'name' => "子任务{$id}"]);
+            TaskDeliveryGate::configure(ProjectTask::findOrFail($id), 1, 'solution', 3, 0);
+        }
+        foreach ([1, 2, 3] as $id) {
+            $task = ProjectTask::findOrFail($id);
+            $history = TaskDeliveryGate::history($task, 1);
+            $this->assertSame($task->name, $history[0]['proposal_snapshot']['title']);
+            $this->assertCount(1, TaskDeliveryGate::history($task));
+        }
+    }
+
     public function test_legacy_solution_decision_without_snapshot_cannot_be_approved_or_backfilled(): void
     {
         $task = ProjectTask::find(1);

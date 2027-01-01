@@ -194,14 +194,20 @@ class TaskReviewTest extends TestCase
             TaskReview::summary($task->fresh(), TaskAutomation::current($task), 2)['next_step']);
     }
 
-    public function test_revisions_are_not_waiting_items_and_old_runs_do_not_leak_into_current_status(): void
+    public function test_unsubmitted_solution_waits_for_owner_then_routes_to_reviewer_without_old_run(): void
     {
         $task = $this->task();
         ProjectAgentRun::createInstance(['project_id' => 1, 'task_id' => 1, 'task_revision' => 1, 'requested_by' => 2,
             'status' => 'failed', 'summary' => '旧报告', 'capabilities' => [], 'expires_at' => now()->addHour()])->save();
         $this->assertSame(1, $this->workbench()['total']);
         TaskAutomation::plan($task, ['risk_level' => 'high', 'reason' => '影响账户'], 1);
-        $this->assertSame(0, $this->workbench()['total']);
+        $this->assertFalse(ProjectTaskDeliveryGate::whereKind('solution')->sole()->actionable);
+        // Simulate a pre-upgrade index that has not yet been resynced.
+        ProjectTaskDeliveryGate::whereKind('solution')->update(['actionable' => true]);
+        $pending = $this->workbench(2, 'auto');
+        $this->assertSame('waiting', $pending['filter']);
+        $this->assertTrue($pending['items'][0]['needs_proposal']);
+        $this->assertSame([], $pending['items'][0]['reviews']);
         $this->assertNull($this->workbench(2, 'all')['items'][0]['run']);
         $review = TaskReview::summary($task->fresh(), TaskAutomation::current($task), 1);
         $this->assertSame('medium', $review['risk']['previous']);
@@ -209,9 +215,15 @@ class TaskReviewTest extends TestCase
         $this->assertNull($review['report']);
         $this->assertFalse($review['gates']['solution']['can_approve']);
         $this->assertSame('proposal', $review['gates']['solution']['blocker']);
-        $this->assertSame(1, $this->workbench(1, 'review')['total']);
+        $this->assertSame(['action' => 'submit_solution', 'owner_ids' => [2]], $review['next_step']);
+        $this->assertSame(0, $this->workbench(1, 'review')['total']);
         $this->assertFalse($review['gates']['acceptance']['can_approve']);
         TaskDeliveryGate::configure($task, 2, 'solution', 1, 1);
+        $this->assertSame(0, $this->workbench()['total']);
+        $assigned = $this->workbench(1, 'auto');
+        $this->assertSame('review', $assigned['filter']);
+        $this->assertFalse($assigned['items'][0]['needs_proposal']);
+        $this->assertSame(['solution'], $assigned['items'][0]['reviews']);
         $review = TaskReview::summary($task->fresh(), TaskAutomation::current($task), 1);
         $this->assertTrue($review['gates']['solution']['can_approve']);
         $this->assertSame('task_description', $review['gates']['solution']['proposal_snapshot']['source']);
@@ -373,6 +385,8 @@ class TaskReviewTest extends TestCase
         $task = $this->task();
         TaskAutomation::plan($task, ['require_deployment' => true, 'reason' => '发布前确认'], 1);
         TaskAutomation::target($task, 2, str_repeat('a', 40), 42);
+        // Clear the separate solution handoff so this test isolates deployment evidence.
+        TaskDeliveryGate::configure($task, 2, 'solution', 1, $task->fresh()->delivery_gates['solution']['revision']);
         TaskDeliveryGate::decide($task, 1, 'deployment', 2, 'approved', '已核对环境');
         DB::table('project_delivery_evidences')->insert([
             'project_id' => 1, 'task_id' => 1, 'task_revision' => 3, 'head_sha' => str_repeat('a', 40),

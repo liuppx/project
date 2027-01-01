@@ -31,10 +31,11 @@
                     <span v-for="kind in item.reviews" :key="'review-' + kind" class="review-label">{{reviewLabel(kind)}}</span>
                     <span v-for="kind in item.rejected" :key="'returned-' + kind" class="attention">{{$L('(*)已退回', reviewLabel(kind))}}</span>
                     <span v-if="item.reviewer_left" class="attention">{{$L('确认人已离开项目')}}</span>
+                    <span v-if="item.needs_proposal" class="attention">{{$L('待发起方案评审')}}</span>
                     <span v-if="item.failed_evidence" class="attention">{{$L('(*)核验未通过', evidenceName(item.failed_evidence))}}</span>
                     <span v-if="item.missing_check_count" class="attention">{{$L('尚未收到 (*) 项必需检查', item.missing_check_count)}}</span>
                     <span v-if="item.state === 'blocked'" class="attention">{{$L('阻塞')}}</span>
-                    <span v-else-if="item.state === 'review' && !item.reviews.length">{{$L('待人工审核')}}</span>
+                    <span v-else-if="item.state === 'review' && !item.reviews.length && !item.needs_proposal">{{$L('待人工审核')}}</span>
                     <span v-if="item.run || item.automation.paused">{{runStatus(item)}}</span>
                     <time v-if="item.review_at" :datetime="item.review_at">{{$L('复查时间')}} · {{localTime(item.review_at)}}</time>
                     <time v-else-if="item.waiting_since && (item.reviews.length || filter === 'waiting')" :datetime="item.waiting_since">{{$L('已等待 (*)', waitDuration(item.waiting_since))}}</time>

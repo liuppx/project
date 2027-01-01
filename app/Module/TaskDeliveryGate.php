@@ -52,6 +52,7 @@ class TaskDeliveryGate
             $reviewer = (int) ($gate['reviewer_id'] ?? 0);
             $decidedBy = (int) ($gate['decided_by'] ?? 0);
             $actionable = ($gate['status'] ?? '') === 'pending' && $reviewer > 0 && !$task->complete_at && !$task->archived_at
+                && ($kind !== 'solution' || !empty($gate['proposal_snapshot']))
                 && !self::approvalBlocker($kind, $automation, $workflowKey, $missingEvidence);
             $previous = $existing->get($kind);
             $unchanged = $previous && (int) $previous->revision === (int) ($gate['revision'] ?? 1)
@@ -90,24 +91,49 @@ class TaskDeliveryGate
         ProjectTaskDeliveryGate::whereTaskId($taskId)->delete();
     }
 
-    public static function configure(ProjectTask $task, int $userid, string $kind, int $reviewer, int $revision): array
+    private static function authorizeConfiguration(ProjectTask $task, int $userid): bool
     {
-        return AbstractModel::transaction(function () use ($task, $userid, $kind, $reviewer, $revision) {
+        $managed = ProjectTaskAutomation::whereTaskId($task->id)->exists();
+        if ($managed) {
+            TaskAutomation::requireHuman();
+        }
+        if ($task->complete_at || $task->archived_at || $task->project?->archived_at) {
+            throw new ApiException('请先重新打开任务再配置关卡');
+        }
+        $role = $task->useridInTheProject($userid);
+        if (!$role || ($role !== 2 && $task->useridInTheTask($userid) !== 2)) {
+            throw new ApiException('仅限项目或任务负责人操作');
+        }
+        if (!TaskReview::visibleTo($task, $userid)) {
+            throw new ApiException('无任务权限');
+        }
+        return $managed;
+    }
+
+    public static function preview(ProjectTask $task, int $userid): array
+    {
+        self::authorizeConfiguration($task, $userid);
+        $snapshot = self::proposalSnapshot($task);
+        unset($snapshot['captured_at']);
+        return [
+            'revision' => (int) ($task->delivery_gates['solution']['revision'] ?? 0),
+            'proposal' => $snapshot,
+            'preview_id' => self::previewId($task, $snapshot),
+        ];
+    }
+
+    private static function previewId(ProjectTask $task, array $snapshot): string
+    {
+        return hash('sha256', json_encode([$task->id, $snapshot['source'], $snapshot['source_message_id'],
+            $snapshot['title'], $snapshot['content']], JSON_THROW_ON_ERROR));
+    }
+
+    public static function configure(ProjectTask $task, int $userid, string $kind, int $reviewer, int $revision,
+        ?string $previewId = null): array
+    {
+        return AbstractModel::transaction(function () use ($task, $userid, $kind, $reviewer, $revision, $previewId) {
             $locked = ProjectTask::whereId($task->id)->lockForUpdate()->firstOrFail();
-            $managed = ProjectTaskAutomation::whereTaskId($locked->id)->exists();
-            if ($managed) {
-                TaskAutomation::requireHuman();
-            }
-            if ($locked->complete_at || $locked->archived_at || $locked->project?->archived_at) {
-                throw new ApiException('请先重新打开任务再配置关卡');
-            }
-            if (!$locked->useridInTheProject($userid)
-                || ($locked->useridInTheProject($userid) !== 2 && $locked->useridInTheTask($userid) !== 2)) {
-                throw new ApiException('仅限项目或任务负责人操作');
-            }
-            if (!TaskReview::visibleTo($locked, $userid)) {
-                throw new ApiException('无任务权限');
-            }
+            $managed = self::authorizeConfiguration($locked, $userid);
             if (!array_key_exists($kind, self::KINDS)
                 || !ProjectUser::whereProjectId($locked->project_id)->whereUserid($reviewer)->exists()) {
                 throw new ApiException('请指定项目内的关卡确认人');
@@ -129,6 +155,9 @@ class TaskDeliveryGate
             ];
             if ($kind === 'solution') {
                 $snapshot = self::proposalSnapshot($locked);
+                if ($previewId !== null && $previewId !== self::previewId($locked, $snapshot)) {
+                    throw new ApiException('方案已变化，请重新预览后再发起评审');
+                }
                 $gates[$kind]['proposal_snapshot'] = $snapshot;
                 $gates[$kind]['proposal_version'] = $snapshot['proposal_version'];
                 $gates[$kind]['proposal_sha256'] = $snapshot['sha256'];
@@ -289,7 +318,10 @@ class TaskDeliveryGate
     /** Return an audit timeline without substituting current content into old decisions. */
     public static function history(ProjectTask $task, int $limit = 100): array
     {
-        $logs = ProjectLog::whereTaskId($task->id)
+        // Subtask events are stored under the parent task, with the actual ID in the log record.
+        $logs = ProjectLog::whereTaskId($task->parent_id ?: $task->id)
+            ->when($task->parent_id, fn ($query) => $query->where('record->subtask->id', (int) $task->id),
+                fn ($query) => $query->whereNull('record->subtask->id'))
             ->whereIn('detail', ['配置任务确认关卡', '记录任务关卡结论', '任务变更后重新确认关卡'])
             ->orderByDesc('id')->limit(max(1, min(100, $limit)))->get();
         return $logs->map(function (ProjectLog $log): ?array {
