@@ -1,6 +1,6 @@
 <template>
     <div class="task-delivery-gates">
-        <details :open="!!review || !!currentProposal">
+        <details v-if="!alert" :open="!!review || !!currentProposal">
             <summary>{{$L('确认关卡')}}</summary>
             <p v-if="!rows.length">{{$L('按任务风险配置方案评审、部署确认或最终验收。')}}</p>
             <div v-for="row in rows" :key="row.kind" class="gate-row">
@@ -113,6 +113,10 @@
                 <code v-if="decision.sha">{{decision.sha}}</code>
             </div>
             <template v-if="decision.proposalSnapshot">
+                <Alert v-if="alert && historyError" type="warning">
+                    {{historyError}}
+                    <Button type="text" size="small" @click="loadHistory">{{$L('重新读取')}}</Button>
+                </Alert>
                 <TaskProposal class="proposal-review-card" :snapshot="decision.proposalSnapshot"
                               :previous="decisionPrevious" @open="openSnapshot"/>
                 <div class="proposal-flow" :aria-label="$L('评审结论的影响')" role="group">
@@ -149,6 +153,10 @@
         </Modal>
         <Modal v-model="snapshotVisible" :title="(snapshot && snapshot.title) || $L('方案详情')" width="760" :footer-hide="true">
             <div v-if="snapshot" class="snapshot-detail">
+                <Alert v-if="alert && !decisionVisible" :type="alert.state === 'revise' ? 'warning' : 'info'">
+                    {{alert.state === 'revise' ? $L('请按退回意见修订后重新提交方案。') : $L('这是提醒对应的历史版本，仅供查阅。')}}
+                    <p v-if="alert.return_reason" class="gate-evidence">{{$L('退回意见')}} · {{alert.return_reason}}</p>
+                </Alert>
                 <div class="snapshot-meta">
                     <span>{{$L('方案版本')}} {{proposalVersion(snapshot)}}</span>
                     <span>{{$L('方案来源')}} {{snapshot.source === 'structured' ? $L('结构化方案') : snapshot.source === 'lifecycle_message' ? $L('任务讨论方案') : $L('任务标题与摘要')}}</span>
@@ -198,6 +206,7 @@ export default {
         task: {type: Object, required: true},
         readonly: {type: Boolean, default: false},
         review: {type: Object, default: null},
+        alert: {type: Object, default: null},
     },
     data() {
         return {
@@ -211,10 +220,12 @@ export default {
     computed: {
         ...mapState(['userId', 'cacheProjects']),
         gates() { return this.review ? this.review.gates : this.loadedGates; },
+        alertVisible() { return this.decisionVisible || this.snapshotVisible; },
         snapshot() { return this.resolveProposal(this.selectedProposal); },
         currentProposal() { return this.resolveProposal(this.gates.solution?.proposal_snapshot); },
         snapshotHtml() { return this.snapshot ? markdown.render(proposalText(this.snapshot)) : ''; },
         priorRound() {
+            if (this.alert) return previousReview(this.gateHistory, this.alert.snapshot.submitted_revision || this.alert.revision);
             const gate = this.gates.solution;
             if (!gate?.proposal_snapshot) return null;
             return previousReview(this.gateHistory, gate.proposal_snapshot.submitted_revision ||
@@ -270,7 +281,7 @@ export default {
             return !!this.solutionReference && /\bsolution:[a-f0-9]{16}\b/.test(this.decision.evidence);
         },
         validDecision() {
-            if (!proposalReady(this.decision.proposalSnapshot)) return false;
+            if (this.readonly || !proposalReady(this.decision.proposalSnapshot)) return false;
             return !this.referenceConflict && this.decision.evidence.length <= this.evidenceLimit && this.decision.evidence.trim() && (this.decision.status === 'rejected' || (this.decision.allowApproval && this.decision.status === 'approved'));
         },
     },
@@ -286,6 +297,10 @@ export default {
                 this.snapshotVisible = this.previewLoading = false;
                 this.configureVisible = false;
                 this.decisionVisible = false;
+                if (this.alert) {
+                    if (this.alert.state === 'review') this.loadHistory();
+                    return;
+                }
                 this.loadGates();
                 this.loadHistory();
             },
@@ -296,6 +311,12 @@ export default {
         },
         'task.updated_at'() { this.loadGates(); this.loadHistory(); },
         review() { this.loadHistory(); },
+        alertVisible(visible) { if (this.alert && !visible) this.$emit('on-update'); },
+    },
+    mounted() {
+        if (!this.alert) return;
+        if (this.alert.state === 'review') this.openDecision('solution');
+        else this.openSnapshot(this.alert.snapshot);
     },
     methods: {
         proposalReady,
@@ -309,6 +330,7 @@ export default {
             return item ? {...item, proposal_snapshot: this.resolveProposal(item.proposal_snapshot)} : null;
         },
         async loadProposal(ref) {
+            if (proposalReady(ref)) return;
             const cache = this.proposalCache;
             const key = this.proposalKey(ref);
             if (cache[key]?.detail || cache[key]?.loading) return;
@@ -430,13 +452,14 @@ export default {
             this.configureVisible = true;
         },
         openDecision(kind) {
-            const gate = this.gates[kind];
-            if (kind === 'solution' && !proposalReady(this.currentProposal)) return;
+            const gate = this.alert || this.gates[kind];
+            const snapshot = this.alert ? this.alert.snapshot : this.currentProposal;
+            if (kind === 'solution' && !proposalReady(snapshot)) return;
             this.saveError = '';
             this.decision = {
                 kind, revision: gate.revision, status: gate.can_approve === false ? 'rejected' : '', evidence: '',
                 allowApproval: gate.can_approve !== false, blocker: gate.blocker,
-                proposalSnapshot: kind === 'solution' ? this.currentProposal : null,
+                proposalSnapshot: kind === 'solution' ? snapshot : null,
                 taskRevision: this.review?.revision, sha: this.review?.head_sha, pull: this.review?.pull_number,
                 environment: kind === 'deployment' ? this.review?.environment : null,
             };
@@ -461,6 +484,7 @@ export default {
         },
         refresh() {
             this.decisionVisible = this.configureVisible = false;
+            if (this.alert) return;
             if (this.review) this.$emit('on-update');
             else this.loadGates();
             this.loadHistory();
@@ -480,8 +504,9 @@ export default {
                 this.loadedGates = data;
                 this.configureVisible = false;
                 this.decisionVisible = false;
-                await this.loadHistory();
                 $A.messageSuccess(msg);
+                if (this.alert) return;
+                await this.loadHistory();
                 this.$emit('on-update');
             } catch ({msg}) {
                 if (this.task.id === taskId) {

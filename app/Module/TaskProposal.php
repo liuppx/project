@@ -66,7 +66,8 @@ final class TaskProposal
             $locked->delivery_gates = $gates;
             $locked->save();
             TaskDeliveryGate::syncIndex($locked);
-            $locked->addLog('配置任务确认关卡', ['gate_kind' => 'solution', 'gate' => $gate], $userId);
+            $log = $locked->addLog('配置任务确认关卡', ['gate_kind' => 'solution', 'gate' => $gate], $userId);
+            TaskProposalAlert::queue($locked, $log, $current);
             if ($record) {
                 TaskAutomation::event($locked, 'proposal.submitted', ['gate' => $gate]);
             }

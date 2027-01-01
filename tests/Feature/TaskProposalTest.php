@@ -102,6 +102,8 @@ class TaskProposalTest extends TestCase
         $this->assertSame(2, $gate['proposal_snapshot']['submitted_by']);
         $this->assertSame(hash('sha256', $raw), $sha);
         $this->assertFalse($this->submit($doc)['created']);
+        $this->assertDatabaseCount('project_proposal_alerts', 1);
+        $this->assertDatabaseHas('project_proposal_alerts', ['event' => 'submitted', 'recipient_id' => 1]);
         $this->assertCount(1, TaskDeliveryGate::history($task));
         $this->assertTrue(ProjectTaskDeliveryGate::whereTaskId(1)->first()->actionable);
         request()->merge(['reviewer_id' => 2]);
@@ -170,6 +172,8 @@ class TaskProposalTest extends TestCase
         $preview = TaskDeliveryGate::preview($task->fresh(), 2);
         $this->assertSame($gate['proposal_snapshot'], $preview['proposal']);
         $this->assertTrue($preview['reassign_only']);
+        $this->assertSame($gate, TaskDeliveryGate::configure($task, 2, 'solution', 1, 1, $preview['preview_id'])['solution']);
+        $this->assertDatabaseCount('project_proposal_alerts', 1);
         $this->denied(fn () => TaskDeliveryGate::configure($task, 2, 'solution', 3, 1), '重新预览');
         TaskDeliveryGate::configure($task, 2, 'solution', 3, 1, $preview['preview_id']);
         $this->assertSame('reassigned', TaskDeliveryGate::history($task)[0]['action']);
@@ -183,6 +187,9 @@ class TaskProposalTest extends TestCase
         $this->assertSame('pending', $reopened['status']);
         $this->assertNull($reopened['decided_by']);
         $this->assertSame($gate['proposal_id'], $reopened['proposal_id']);
+        $this->assertSame(['submitted', 'reassigned', 'reopened'],
+            DB::table('project_proposal_alerts')->orderBy('id')->pluck('event')->all());
+        $this->assertDatabaseHas('project_proposal_alerts', ['event' => 'reassigned', 'recipient_id' => 3]);
     }
 
     public function test_rich_criteria_and_test_mapping_survive_long_multibyte_decisions(): void
@@ -330,11 +337,13 @@ class TaskProposalTest extends TestCase
         $this->travel(3)->minutes();
         $preview = TaskDeliveryGate::preview($task->fresh(), 2);
         TaskDeliveryGate::configure($task, 2, 'solution', 3, 3, $preview['preview_id']);
+        $this->assertSame(['submitted', 'returned'], DB::table('project_proposal_alerts')->orderBy('id')->pluck('event')->all());
         $this->assertSame($returned['waiting_since'], $inbox(2, 'waiting')['solution_review']['waiting_since']);
         $two = $this->submit($doc + ['revision_note' => '说明灰度范围'], 4)['gate'];
         $this->identity(3);
         $again = $inbox(3, 'review')['solution_review'];
         $this->assertSame('说明灰度范围', $again['revision_note']);
+        $this->assertDatabaseHas('project_proposal_alerts', ['event' => 'resubmitted', 'recipient_id' => 3]);
         $this->assertSame([3], $again['owner_ids']);
         $this->assertNull($again['return_reason']);
         $this->assertNotSame($returned['waiting_since'], $again['waiting_since']);

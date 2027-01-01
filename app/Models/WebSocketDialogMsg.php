@@ -14,6 +14,7 @@ use App\Exceptions\ApiException;
 use App\Tasks\WebSocketDialogMsgTask;
 use Hhxsv5\LaravelS\Swoole\Task\Task;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Support\Facades\DB;
 
 /**
  * App\Models\WebSocketDialogMsg
@@ -224,7 +225,7 @@ class WebSocketDialogMsg extends AbstractModel
                 break;
 
             case 'template':
-                if ($msg['data']['thumb']) {
+                if (!empty($msg['data']['thumb'])) {
                     $msg['data']['thumb']['url'] = Base::fillUrl($msg['data']['thumb']['url']);
                 }
                 break;
@@ -1535,7 +1536,12 @@ class WebSocketDialogMsg extends AbstractModel
             if ($push_silence) {
                 $task->setSilence($push_silence);
             }
-            Task::deliver($task);
+            // Transactional messages must be visible to the push worker, including their related records.
+            if ($push_retry && DB::transactionLevel() > 0) {
+                DB::afterCommit(static fn () => Task::deliver($task));
+            } else {
+                Task::deliver($task);
+            }
             //
             return Base::retSuccess('发送成功', $dialogMsg);
         }

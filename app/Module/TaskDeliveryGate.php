@@ -190,7 +190,7 @@ class TaskDeliveryGate
                     $gates[$kind] += $previous;
                 } else {
                     if ($previous['reviewer_id'] === $reviewer) {
-                        return $gates;
+                        return $locked->delivery_gates;
                     }
                     $gates[$kind] = array_replace($previous, ['reviewer_id' => $reviewer, 'revision' => $revision + 1]);
                     $log = '更换方案确认人';
@@ -199,6 +199,15 @@ class TaskDeliveryGate
                 $snapshot = self::proposalSnapshot($locked);
                 if ($previewId !== null && $previewId !== self::previewId($locked, $snapshot)) {
                     throw new ApiException('方案已变化，请重新预览后再发起评审');
+                }
+                if (!empty($previous['proposal_snapshot']) && $previous['status'] === 'pending'
+                    && ($previous['proposal_sha256'] ?? '') === $snapshot['sha256']
+                    && ($previous['proposal_message_id'] ?? null) === $snapshot['source_message_id']) {
+                    if ($previous['reviewer_id'] === $reviewer) {
+                        return $locked->delivery_gates;
+                    }
+                    $log = '更换方案确认人';
+                    $snapshot = $previous['proposal_snapshot'];
                 }
                 $gates[$kind]['proposal_snapshot'] = $snapshot;
                 $gates[$kind]['proposal_version'] = $snapshot['proposal_version'];
@@ -211,7 +220,10 @@ class TaskDeliveryGate
             $locked->delivery_gates = $gates;
             $locked->save();
             self::syncIndex($locked);
-            $locked->addLog($log, ['gate_kind' => $kind, 'gate' => $gates[$kind]], $userid);
+            $entry = $locked->addLog($log, ['gate_kind' => $kind, 'gate' => $gates[$kind]], $userid);
+            if ($kind === 'solution' && $gates[$kind]['status'] === 'pending') {
+                TaskProposalAlert::queue($locked, $entry, $previous);
+            }
             return $gates;
         });
     }
@@ -268,7 +280,10 @@ class TaskDeliveryGate
             $locked->delivery_gates = $gates;
             $locked->save();
             self::syncIndex($locked);
-            $locked->addLog('记录任务关卡结论', ['gate_kind' => $kind, 'gate' => $gates[$kind]], $userid);
+            $entry = $locked->addLog('记录任务关卡结论', ['gate_kind' => $kind, 'gate' => $gates[$kind]], $userid);
+            if ($kind === 'solution' && $status === 'rejected') {
+                TaskProposalAlert::queue($locked, $entry, $gate);
+            }
             if ($record) {
                 TaskAutomation::event($locked, 'gate.decided', [
                     'kind' => $kind, 'gate' => $gates[$kind], 'task_revision' => (int) $record->revision,

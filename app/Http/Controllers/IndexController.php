@@ -285,6 +285,7 @@ class IndexController extends InvokeController
         // AI 任务建议
         Task::deliver(new AiTaskLoopTask());
         Task::deliver(new \App\Tasks\ProjectAutomationReconcileTask());
+        Task::deliver(new \App\Tasks\TaskProposalAlertTask());
 
         return "success";
     }

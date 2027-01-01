@@ -69,6 +69,7 @@ Route::prefix('api')->middleware(['webapi'])->group(function () {
     Route::get('project/gates/preview', TaskDeliveryGateController::class)->defaults('method', 'preview');
     Route::post('project/gates/submit', TaskProposalController::class)->defaults('method', 'submit');
     Route::get('project/gates/proposal', TaskProposalController::class)->defaults('method', 'proposal');
+    Route::get('project/gates/alerts', TaskProposalController::class)->defaults('method', 'alerts');
     Route::post('project/gates/save', TaskDeliveryGateController::class)->defaults('method', 'save');
     Route::post('project/gates/decide', TaskDeliveryGateController::class)->defaults('method', 'decide');
     Route::any('project/{method}',                      ProjectController::class);

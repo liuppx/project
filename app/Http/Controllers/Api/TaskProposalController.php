@@ -6,7 +6,9 @@ use App\Exceptions\ApiException;
 use App\Models\ProjectTask;
 use App\Models\User;
 use App\Module\Base;
+use App\Module\TaskAutomation;
 use App\Module\TaskProposal;
+use App\Module\TaskProposalAlertView;
 use App\Module\TaskReview;
 use Illuminate\Support\Facades\Request;
 
@@ -33,5 +35,19 @@ class TaskProposalController extends AbstractController
         User::auth();
         $task = TaskReview::forView((int) Request::input('task_id'));
         return Base::retSuccess('success', TaskProposal::detail($task, (int) Request::input('proposal_id')));
+    }
+
+    /** @api {get} api/project/gates/alerts 读取本人站内方案提醒或打开对应版本 */
+    public function alerts()
+    {
+        $user = User::auth();
+        TaskAutomation::requireHuman();
+        $ids = Request::input('message_ids');
+        $open = Request::input('open', '0');
+        if (!is_string($ids) || !preg_match('/^[1-9][0-9]{0,15}(,[1-9][0-9]{0,15}){0,19}$/D', $ids)
+            || !in_array($open, ['0', '1'], true) || ($open === '1' && str_contains($ids, ','))) {
+            throw new ApiException('参数错误');
+        }
+        return Base::retSuccess('success', TaskProposalAlertView::cards($user->userid, explode(',', $ids), $open === '1'));
     }
 }

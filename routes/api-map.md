@@ -2,7 +2,7 @@
 
 > 此文件由 `./cmd artisan doc:api-map` 生成，勿手改。
 
-接口总数：354
+接口总数：355
 
 ## 路由规则
 
@@ -206,6 +206,7 @@ API 使用动态路由（见 `routes/web.php`），URL 段映射为控制器方�
 | api/project/gates/preview | TaskDeliveryGateController::preview() | get | 预览待提交的评审方案 |
 | api/project/gates/submit | TaskProposalController::submit() | post | 提交结构化方案并发起评审 |
 | api/project/gates/proposal | TaskProposalController::proposal() | get | 按任务与方案版本读取评审原文 |
+| api/project/gates/alerts | TaskProposalController::alerts() | get | 读取本人站内方案提醒或打开对应版本 |
 | api/project/gates/save | TaskDeliveryGateController::save() | post | 配置或重新发起任务确认关卡 |
 | api/project/gates/decide | TaskDeliveryGateController::decide() | post | 记录任务确认关卡结论 |
 

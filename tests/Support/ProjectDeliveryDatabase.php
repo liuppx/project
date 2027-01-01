@@ -51,7 +51,6 @@ trait ProjectDeliveryDatabase
             $table->softDeletes();
             $table->timestamps();
         });
-        $migration = require database_path('migrations/2026_12_03_000001_add_project_template_config.php');
         Schema::create('project_columns', function (Blueprint $table) {
             $table->id();
             $table->integer('project_id');
@@ -110,15 +109,24 @@ trait ProjectDeliveryDatabase
             $table->integer('sort')->default(0);
             $table->timestamps();
         });
-        $migration->up();
-        (require database_path('migrations/2026_12_17_000001_create_project_automation.php'))->up();
-        (require database_path('migrations/2026_12_21_000001_create_project_automation_ai_failures.php'))->up();
-        (require database_path('migrations/2026_12_17_000002_add_claim_request_hash_to_project_agent_runs.php'))->up();
-        (require database_path('migrations/2026_12_25_000001_add_execution_budget_observations.php'))->up();
-        (require database_path('migrations/2026_12_18_000001_create_project_task_delivery_gates.php'))->up();
-        (require database_path('migrations/2026_12_26_000001_add_task_follow_up.php'))->up();
-        (require database_path('migrations/2026_12_26_000002_add_evidence_check_state.php'))->up();
-        (require database_path('migrations/2027_01_01_000001_create_project_task_proposals.php'))->up();
+        // Requiring an anonymous migration per test permanently registers another class in PHP.
+        // Reuse only the definitions. Every isolated database gets fresh migration instances.
+        static $classes = [];
+        foreach ([
+            '2026_12_03_000001_add_project_template_config',
+            '2026_12_17_000001_create_project_automation',
+            '2026_12_17_000002_add_claim_request_hash_to_project_agent_runs',
+            '2026_12_18_000001_create_project_task_delivery_gates',
+            '2026_12_21_000001_create_project_automation_ai_failures',
+            '2026_12_25_000001_add_execution_budget_observations',
+            '2026_12_26_000001_add_task_follow_up',
+            '2026_12_26_000002_add_evidence_check_state',
+            '2027_01_01_000001_create_project_task_proposals',
+            '2027_01_01_000002_create_project_proposal_alerts',
+        ] as $name) {
+            $class = $classes[$name] ??= (require database_path("migrations/{$name}.php"))::class;
+            (new $class)->up();
+        }
         Schema::create('project_logs', function (Blueprint $table) {
             $table->id();
             $table->integer('project_id');

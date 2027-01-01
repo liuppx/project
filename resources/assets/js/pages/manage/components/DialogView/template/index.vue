@@ -1,6 +1,7 @@
 <template>
     <div :class="`content-template no-dark-content ${msg.type}`" @click="viewText">
-        <component :is="currentTemplate" :msg="msg"/>
+        <ProposalAlert v-if="msg.type === 'proposal_review'" :msg-id="msgId" :dialog-id="dialogId"/>
+        <component v-else :is="currentTemplate" :msg="msg"/>
     </div>
 </template>
 
@@ -31,8 +32,11 @@ import Content from "./content.vue";
 import Other from "./other.vue";
 
 export default {
+    components: {ProposalAlert: () => import('./proposal-alert.vue')},
     props: {
         msg: Object,
+        msgId: [Number, String],
+        dialogId: [Number, String],
     },
     data() {
         return {};

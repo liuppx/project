@@ -44,11 +44,7 @@ class TaskReviewWorkbench
             ->get(['project_tasks.id', 'project_tasks.project_id', 'project_tasks.name', 'project_tasks.delivery_gates',
                 'project_tasks.flow_item_name', 'project_tasks.flow_item_id', 'projects.userid as project_owner',
                 'solution.updated_at as solution_since', 'solution.revision as solution_revision'])->keyBy('id');
-        $owners = DB::table('project_task_users as responsible')
-            ->join('project_users as member', fn ($join) => $join->on('member.project_id', '=', 'responsible.project_id')
-                ->on('member.userid', '=', 'responsible.userid'))
-            ->whereIn('responsible.task_id', $ids)->where('responsible.owner', 1)
-            ->orderBy('responsible.id')->get(['responsible.task_id', 'responsible.userid'])->groupBy('task_id');
+        $owners = TaskReview::ownersByTask($ids->all());
         $runs = ProjectAgentRun::whereIn('id', $records->pluck('run_id')->filter())->get()->keyBy('id');
         $gates = ProjectTaskDeliveryGate::whereIn('task_id', $ids)->where(function ($query) use ($userId) {
             $query->where('status', 'rejected')->orWhere(fn ($scope) => $scope->where('reviewer_id', $userId)->where('actionable', true)
@@ -82,7 +78,7 @@ class TaskReviewWorkbench
             // Do not invoke task file/message/child count accessors for each row.
             return [
                 'task' => $task->setAppends([]), 'automation' => $record, 'run' => $run, 'expired' => $expired,
-                'solution_review' => self::solutionReview($task, $record, $owners->get($task->id)?->pluck('userid')->all() ?: [(int) $task->project_owner]),
+                'solution_review' => self::solutionReview($task, $record, $owners->get($task->id) ?: [(int) $task->project_owner]),
                 'needs_proposal' => ($task->delivery_gates['solution']['status'] ?? null) === 'pending'
                     && empty($task->delivery_gates['solution']['proposal_snapshot']),
                 'reviews' => $indexed->where('status', 'pending')->pluck('kind')->values()->all(),
@@ -118,17 +114,12 @@ class TaskReviewWorkbench
         };
         $since = $returned ? ($gate['decided_at'] ?? null)
             : ((int) $task->solution_revision === (int) $gate['revision'] ? $task->solution_since : null);
-        $summary = $snapshot['summary'] ?? '';
-        if (($snapshot['source'] ?? '') === 'lifecycle_message') {
-            // Never copy the comment's transport marker or a raw Markdown block to the inbox.
-            $summary = preg_match('/^\*\*推荐方案\*\*[ \t]*(.+)$/m', $snapshot['content'] ?? '', $matches) ? $matches[1] : '';
-        }
         return [
             'status' => $gate['status'], 'revision' => (int) $gate['revision'], 'action' => $action,
             'owner_ids' => $action === 'review' ? [(int) $gate['reviewer_id']] : array_map('intval', $owners),
             'waiting_since' => $since ? Carbon::parse($since)->toISOString() : null,
             'proposal_id' => $gate['proposal_id'] ?? null, 'proposal_version' => $gate['proposal_version'] ?? null,
-            'summary' => mb_substr(trim($summary), 0, 240), 'decision_point' => $snapshot['decision_point'] ?? null,
+            'summary' => TaskReview::proposalSummary($snapshot), 'decision_point' => $snapshot['decision_point'] ?? null,
             'revision_note' => $snapshot['revision_note'] ?? null,
             'return_reason' => $returned ? mb_substr($gate['evidence'] ?? '', 0, 240) : null,
         ];

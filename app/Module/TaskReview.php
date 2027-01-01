@@ -9,9 +9,10 @@ use App\Models\ProjectLifecycleEvent;
 use App\Models\ProjectTask;
 use App\Models\ProjectTaskAutomation;
 use App\Models\ProjectTaskDeliveryGate;
-use App\Models\ProjectTaskUser;
 use App\Models\ProjectUser;
 use App\Models\User;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 
 /** The task, workbench and CLI use the same decision facts and permissions. */
 class TaskReview
@@ -142,9 +143,31 @@ class TaskReview
                 return null;
             }
         }
-        $owners = ProjectTaskUser::whereTaskId($task->id)->whereOwner(1)
-            ->whereIn('userid', ProjectUser::whereProjectId($task->project_id)->select('userid'))
-            ->orderBy('id')->pluck('userid')->map(fn ($id) => (int) $id)->all();
-        return ['action' => $action, 'owner_ids' => $owners ?: [(int) $task->project->userid]];
+        return ['action' => $action, 'owner_ids' => self::ownerIds($task)];
+    }
+
+    public static function ownerIds(ProjectTask $task): array
+    {
+        return self::ownersByTask([$task->id])->get($task->id) ?: [(int) $task->project->userid];
+    }
+
+    public static function ownersByTask(array $ids): Collection
+    {
+        return DB::table('project_task_users as responsible')
+            ->join('project_users as member', fn ($join) => $join->on('member.project_id', '=', 'responsible.project_id')
+                ->on('member.userid', '=', 'responsible.userid'))
+            ->whereIn('responsible.task_id', $ids)->where('responsible.owner', 1)
+            ->orderBy('responsible.id')->get(['responsible.task_id', 'responsible.userid'])->groupBy('task_id')
+            ->map(fn ($rows) => array_values(array_unique(array_map('intval', $rows->pluck('userid')->all()))));
+    }
+
+    public static function proposalSummary(?array $snapshot): string
+    {
+        $summary = $snapshot['summary'] ?? '';
+        if (($snapshot['source'] ?? '') === 'lifecycle_message') {
+            // Never copy the comment's transport marker or a raw Markdown block into a reminder.
+            $summary = preg_match('/^\*\*推荐方案\*\*[ \t]*(.+)$/m', $snapshot['content'] ?? '', $matches) ? $matches[1] : '';
+        }
+        return mb_substr(trim($summary), 0, 240);
     }
 }
