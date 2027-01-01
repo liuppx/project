@@ -41,10 +41,10 @@ class TaskReviewTest extends TestCase
         return $task->fresh();
     }
 
-    private function workbench(int $user = 2, string $filter = 'waiting', int $page = 1): array
+    private function workbench(int $user = 2, string $filter = 'waiting', int $page = 1, int $project = 0): array
     {
         RequestContext::save('auth', User::fillInstance(['userid' => $user]));
-        request()->replace(['filter' => $filter, 'page' => $page]);
+        request()->replace(['filter' => $filter, 'page' => $page, 'project_id' => $project]);
         return (new TaskAutomationController)->workbench()['data'];
     }
 
@@ -177,8 +177,13 @@ class TaskReviewTest extends TestCase
         $this->travel(4)->minutes();
         TaskDeliveryGate::syncIndex($task->fresh());
         $this->assertSame($since, $this->workbench(3, 'review')['items'][0]['waiting_since']);
+        $this->assertSame(['mine' => 1, 'others' => 0], $row['solution_counts']);
+        $this->assertSame(240, $this->workbench(3, 'solution_mine')['items'][0]['solution_review']['waiting_seconds']);
+        $this->assertSame('others', $this->workbench(2, 'solution_others')['items'][0]['solution_review']['queue']);
         DB::table('project_tasks')->where('id', 1)->update(['visibility' => 3]);
         $this->assertSame(0, $this->workbench(3, 'all')['total']);
+        $this->assertSame(['mine' => 0, 'others' => 0], $this->workbench(3, 'solution_mine')['solution_counts']);
+        $this->assertSame(['mine' => 1, 'others' => 0], $this->workbench(2, 'solution_others')['solution_counts']);
         $unavailable = $this->workbench(2, 'waiting')['items'][0];
         $this->assertFalse($unavailable['reviewer_left']);
         $this->assertSame('reassign_reviewer', $unavailable['solution_review']['action']);
@@ -189,6 +194,7 @@ class TaskReviewTest extends TestCase
         $this->denied(fn () => TaskDeliveryGate::decide($task, 3, 'solution', 1, 'approved', '已核对'), '无任务权限');
         DB::table('project_task_visibility_users')->insert(['task_id' => 1, 'userid' => 3]);
         $this->assertSame(1, $this->workbench(3, 'review')['total']);
+        $this->assertSame(1, $this->workbench(2, 'solution_others')['total']);
         $this->assertSame(0, $this->workbench(2, 'waiting')['total']);
         DB::table('project_users')->where('userid', 3)->delete();
         $this->assertSame(0, $this->workbench(3, 'all')['total']);
@@ -213,6 +219,7 @@ class TaskReviewTest extends TestCase
         $this->assertSame('waiting', $pending['filter']);
         $this->assertTrue($pending['items'][0]['needs_proposal']);
         $this->assertSame('submit_solution', $pending['items'][0]['solution_review']['action']);
+        $this->assertSame('mine', $pending['items'][0]['solution_review']['queue']);
         $this->assertSame([2], $pending['items'][0]['solution_review']['owner_ids']);
         $this->assertNull($pending['items'][0]['solution_review']['proposal_version']);
         $this->assertSame([], $pending['items'][0]['reviews']);
@@ -250,6 +257,85 @@ class TaskReviewTest extends TestCase
         $this->assertSame(0, $this->workbench()['total']);
         DB::table('project_flow_items')->where('id', 1)->update(['workflow_key' => 'blocked']);
         $this->assertSame(1, $this->workbench()['total']);
+    }
+
+    public function test_solution_queue_tracks_active_owners_fallback_and_pause_without_broadening_read_access(): void
+    {
+        $task = $this->task();
+        TaskDeliveryGate::configure($task, 2, 'solution', 1, 0);
+        DB::table('project_task_users')->insert(['task_id' => 1, 'userid' => 3, 'owner' => 1]);
+        $this->assertSame(['mine' => 0, 'others' => 1], $this->workbench(2, 'auto')['solution_counts']);
+        $this->assertSame(['mine' => 1, 'others' => 0], $this->workbench(1, 'solution_mine')['solution_counts']);
+        TaskDeliveryGate::decide($task, 1, 'solution', 1, 'rejected', '请补充恢复步骤');
+        foreach ([2, 3] as $id) {
+            $mine = $this->workbench($id, 'solution_mine');
+            $this->assertSame(['mine' => 1, 'others' => 0], $mine['solution_counts']);
+            $this->assertSame([2, 3], $mine['items'][0]['solution_review']['owner_ids']);
+        }
+        $this->assertSame(0, $this->workbench(1, 'solution_others')['total']);
+        DB::table('project_task_automations')->update(['paused' => true]);
+        $paused = $this->workbench(2, 'waiting');
+        $this->assertSame(['mine' => 0, 'others' => 0], $paused['solution_counts']);
+        $this->assertNull($paused['items'][0]['solution_review']['queue']);
+        $this->assertNull($paused['items'][0]['solution_review']['waiting_seconds']);
+        $this->assertSame('check_pause', $paused['items'][0]['solution_review']['action']);
+        DB::table('project_task_automations')->update(['paused' => false]);
+        DB::table('project_users')->where('userid', 3)->delete();
+        $this->assertSame(0, $this->workbench(3, 'solution_mine')['total']);
+        $this->assertSame([2], $this->workbench(2, 'solution_mine')['items'][0]['solution_review']['owner_ids']);
+        DB::table('project_task_users')->where('userid', 2)->update(['owner' => 0]);
+        $fallback = $this->workbench(1, 'solution_mine');
+        $this->assertSame([1], $fallback['items'][0]['solution_review']['owner_ids']);
+        $this->assertSame(['mine' => 0, 'others' => 1], $this->workbench(2, 'solution_others')['solution_counts']);
+        DB::table('project_flow_items')->where('id', 1)->update(['workflow_key' => 'cancelled']);
+        $this->assertSame(['mine' => 0, 'others' => 0], $this->workbench(2, 'all')['solution_counts']);
+        DB::table('project_flow_items')->where('id', 1)->update(['workflow_key' => 'triage']);
+        DB::table('project_tasks')->update(['complete_at' => now()]);
+        $this->assertSame(0, $this->workbench(1, 'solution_mine')['total']);
+    }
+
+    public function test_solution_queue_ignores_outdated_index_and_unknown_times_and_bounds_clock_skew(): void
+    {
+        $task = $this->task();
+        TaskDeliveryGate::configure($task, 2, 'solution', 3, 0);
+        $gate = DB::table('project_task_delivery_gates')->where('kind', 'solution');
+        $gate->update(['updated_at' => now()->addDay()]);
+        $this->assertSame(0, $this->workbench(3, 'solution_mine')['items'][0]['solution_review']['waiting_seconds']);
+        $gate->update(['updated_at' => null]);
+        $this->assertNull($this->workbench(2, 'solution_others')['items'][0]['solution_review']['waiting_seconds']);
+        $gate->update(['revision' => 2]);
+        $this->assertSame(0, $this->workbench(3, 'solution_mine')['total']);
+        $this->assertSame(['mine' => 0, 'others' => 0], $this->workbench(2, 'solution_others')['solution_counts']);
+        $this->assertNull($this->workbench(2, 'all')['items'][0]['solution_review']);
+        $this->assertSame(0, $this->workbench(3, 'review')['total']);
+        $this->assertSame(0, $this->workbench(3, 'all')['total']);
+        $this->denied(fn () => $this->workbench(2, 'solution_any'), '参数错误');
+    }
+
+    public function test_solution_counts_respect_project_scope_archival_and_removed_membership(): void
+    {
+        $task = $this->task();
+        TaskDeliveryGate::configure($task, 2, 'solution', 2, 0);
+        DB::table('projects')->insert(['id' => 2, 'userid' => 1]);
+        DB::table('project_users')->insert([
+            ['project_id' => 2, 'userid' => 1, 'owner' => 1],
+            ['project_id' => 2, 'userid' => 2, 'owner' => 0],
+        ]);
+        DB::table('project_tasks')->insert(['id' => 2, 'project_id' => 2]);
+        DB::table('project_task_users')->insert(['task_id' => 2, 'project_id' => 2, 'userid' => 2]);
+        DB::table('project_task_automations')->insert(['task_id' => 2, 'project_id' => 2, 'policy' => '{}',
+            'repository' => 'org/repo', 'risk_level' => 'high']);
+        TaskDeliveryGate::configure(ProjectTask::findOrFail(2), 2, 'solution', 1, 0);
+        $this->assertSame(['mine' => 1, 'others' => 1], $this->workbench(2, 'review')['solution_counts']);
+        $this->assertSame(['mine' => 1, 'others' => 0], $this->workbench(2, 'all', 1, 1)['solution_counts']);
+        $second = $this->workbench(2, 'solution_others', 1, 2);
+        $this->assertSame(['mine' => 0, 'others' => 1], $second['solution_counts']);
+        $this->assertSame([2], $second['items']->pluck('task.id')->all());
+        DB::table('projects')->where('id', 1)->update(['archived_at' => now()]);
+        $this->assertSame(['mine' => 0, 'others' => 1], $this->workbench(2, 'all')['solution_counts']);
+        DB::table('project_users')->where('project_id', 2)->where('userid', 2)->delete();
+        $this->assertSame(['mine' => 0, 'others' => 0], $this->workbench(2, 'all')['solution_counts']);
+        $this->denied(fn () => $this->workbench(2, 'solution_others', 1, 2), '不在成员列表');
     }
 
     public function test_follow_up_is_versioned_and_resolution_never_resumes_a_task(): void
@@ -322,6 +408,22 @@ class TaskReviewTest extends TestCase
         $second = $this->workbench(2, 'review', 2);
         $this->assertCount(2, $second['items']);
         $this->assertCount(52, collect($first['items'])->concat($second['items'])->pluck('task.id')->unique());
+
+        TaskDeliveryGate::configure($task, 2, 'solution', 3, 1);
+        DB::table('project_task_delivery_gates')->where('kind', 'solution')->where('task_id', 1)
+            ->update(['updated_at' => now()->subDay()]);
+        $mine = $this->workbench(2, 'solution_mine');
+        $this->assertSame(['mine' => 51, 'others' => 1], $mine['solution_counts']);
+        $this->assertSame(51, $mine['total']);
+        $this->assertSame(1, $mine['items'][0]['task']->id);
+        $this->assertCount(50, $mine['items']);
+        $end = $this->workbench(2, 'solution_mine', 100);
+        $this->assertSame(2, $end['page']);
+        $this->assertCount(1, $end['items']);
+        $this->assertCount(51, $mine['items']->concat($end['items'])->pluck('task.id')->unique());
+        $other = $this->workbench(2, 'solution_others', 2);
+        $this->assertSame(1, $other['page']);
+        $this->assertSame([52], $other['items']->pluck('task.id')->all());
     }
 
     public function test_deployment_requires_a_target_and_decision_history_binds_the_task_revision(): void

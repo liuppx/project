@@ -11,6 +11,7 @@ use App\Models\ProjectTaskAutomation;
 use App\Models\ProjectTaskDeliveryGate;
 use App\Models\ProjectUser;
 use App\Models\User;
+use Illuminate\Database\Query\Builder as Query;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
@@ -153,12 +154,17 @@ class TaskReview
 
     public static function ownersByTask(array $ids): Collection
     {
+        return self::ownersQuery()->whereIn('responsible.task_id', $ids)
+            ->orderBy('responsible.id')->get(['responsible.task_id', 'responsible.userid'])->groupBy('task_id')
+            ->map(fn ($rows) => array_values(array_unique(array_map('intval', $rows->pluck('userid')->all()))));
+    }
+
+    public static function ownersQuery(): Query
+    {
         return DB::table('project_task_users as responsible')
             ->join('project_users as member', fn ($join) => $join->on('member.project_id', '=', 'responsible.project_id')
                 ->on('member.userid', '=', 'responsible.userid'))
-            ->whereIn('responsible.task_id', $ids)->where('responsible.owner', 1)
-            ->orderBy('responsible.id')->get(['responsible.task_id', 'responsible.userid'])->groupBy('task_id')
-            ->map(fn ($rows) => array_values(array_unique(array_map('intval', $rows->pluck('userid')->all()))));
+            ->where('responsible.owner', 1);
     }
 
     public static function proposalSummary(?array $snapshot): string

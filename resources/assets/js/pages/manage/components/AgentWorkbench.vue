@@ -14,10 +14,20 @@
             <Radio label="waiting">{{$L('等待与异常')}}</Radio>
             <Radio label="all">{{$L('全部')}}</Radio>
         </RadioGroup>
+        <div v-if="showSolutionQueues" class="solution-queues" role="group" :aria-label="$L('方案待办')">
+            <span>{{$L('方案待办')}}</span>
+            <button type="button" :aria-pressed="filter === 'solution_mine' ? 'true' : 'false'" @click="selectFilter('solution_mine')">
+                {{$L('等我处理')}} <b>{{solutionCounts.mine}}</b>
+            </button>
+            <button type="button" :aria-pressed="filter === 'solution_others' ? 'true' : 'false'" @click="selectFilter('solution_others')">
+                {{$L('等他人处理')}} <b>{{solutionCounts.others}}</b>
+            </button>
+            <span v-if="inSolutionQueue && total > 1 && !loading">{{$L('等待最久的在前')}}</span>
+        </div>
         <div v-if="loading && !items.length" class="workbench-empty" role="status">{{$L('加载中')}}</div>
         <div v-if="(total || filterTouched) && !items.length && !loading && !error" class="workbench-empty" role="status">
             <span>{{$L('当前分类暂无事项')}}</span>
-            <Button v-if="filter !== 'all'" type="text" size="small" @click="showAll">{{$L('查看全部')}}</Button>
+            <Button v-if="filter !== 'all'" type="text" size="small" @click="selectFilter('all')">{{$L('查看全部')}}</Button>
         </div>
         <ul v-if="items.length">
             <li v-for="item in items" :key="item.task.id">
@@ -48,7 +58,7 @@
                             <UserAvatar v-for="id in item.solution_review.owner_ids.slice(0, 2)" :key="id" :userid="id" :size="18" showName/>
                             <span v-if="item.solution_review.owner_ids.length > 2">{{$L('共(*)人', item.solution_review.owner_ids.length)}}</span>
                         </template>
-                        <time v-if="item.solution_review.waiting_since" :datetime="item.solution_review.waiting_since" :title="localTime(item.solution_review.waiting_since)">
+                        <time v-if="item.solution_review.waiting_since && item.solution_review.queue !== null" :datetime="item.solution_review.waiting_since" :title="localTime(item.solution_review.waiting_since)">
                             {{$L('已等待 (*)', waitDuration(item.solution_review.waiting_since))}}
                         </time>
                     </div>
@@ -97,7 +107,7 @@ export default {
             items: [], versions: [], total: 0, page: 1, filter: 'auto', filterTouched: false,
             loading: false, reloadRequested: false, error: '', configVisible: false, selectedProject: 0,
             selectedTask: 0, reviewVisible: false, reviewLoading: false, reviewError: '', reviewSequence: 0,
-            summary: null, serverTime: null, clockOffset: 0,
+            summary: null, serverTime: null, clockOffset: 0, solutionCounts: null,
         };
     },
     mounted() { this.startClock(); this.load(); },
@@ -106,8 +116,25 @@ export default {
     beforeDestroy() { this.stopClock(); },
     computed: {
         visible() { return this.total > 0 || this.versions.length > 0 || Boolean(this.error) || this.filterTouched || this.reviewVisible; },
+        userId() { return Number(this.$store.state.userId); },
+        inSolutionQueue() { return this.filter === 'solution_mine' || this.filter === 'solution_others'; },
+        showSolutionQueues() {
+            return this.solutionCounts && (this.inSolutionQueue || this.solutionCounts.mine > 0 || this.solutionCounts.others > 0);
+        },
     },
     watch: {
+        userId(id) {
+            this.reviewSequence++;
+            this.summary = this.solutionCounts = null;
+            this.reviewVisible = this.configVisible = this.filterTouched = false;
+            this.filter = 'auto';
+            this.items = [];
+            this.versions = [];
+            this.total = 0;
+            this.page = 1;
+            this.error = '';
+            if (id) this.load(true);
+        },
         reviewVisible(value) {
             if (!value) {
                 this.reviewSequence++;
@@ -121,7 +148,7 @@ export default {
             this.clock = setInterval(() => { this.serverTime = Date.now() + this.clockOffset; }, 60000);
         },
         stopClock() { clearInterval(this.clock); },
-        isMine(review) { return review.owner_ids.includes(Number(this.$store.state.userId)); },
+        isMine(review) { return review.queue ? review.queue === 'mine' : review.owner_ids.includes(this.userId); },
         solutionAction(review) {
             const mine = this.isMine(review);
             switch (review.action) {
@@ -190,12 +217,10 @@ export default {
             this.items = [];
             this.load(true);
         },
-        showAll() {
-            this.filter = 'all';
-            this.filterTouched = true;
-            this.page = 1;
-            this.items = [];
-            this.load(true);
+        selectFilter(filter) {
+            if (filter === this.filter) return;
+            this.filter = filter;
+            this.markFilterSelected();
         },
         runStatus(item) {
             if (item.automation.paused) return this.$L('已暂停');
@@ -215,11 +240,13 @@ export default {
             this.error = '';
             const requestedFilter = this.filterTouched ? this.filter : 'auto';
             const requestedPage = this.page;
-            const current = () => requestedFilter === (this.filterTouched ? this.filter : 'auto') && requestedPage === this.page;
+            const requestedUser = this.userId;
+            const current = () => requestedUser === this.userId && requestedFilter === (this.filterTouched ? this.filter : 'auto') && requestedPage === this.page;
             try {
                 const {data} = await this.$store.dispatch('call', {url: 'project/execution/workbench', data: {page: requestedPage, filter: requestedFilter}});
                 if (current()) {
                     this.items = data.items;
+                    this.solutionCounts = data.solution_counts || null;
                     this.serverTime = Date.parse(data.server_time) || Date.now();
                     this.clockOffset = this.serverTime - Date.now();
                     this.versions = data.versions;
@@ -233,7 +260,7 @@ export default {
                 this.loading = false;
                 const reloadRequested = this.reloadRequested;
                 this.reloadRequested = false;
-                if (reloadRequested) this.load();
+                if (reloadRequested && this.userId) this.load();
             }
         },
     },
@@ -246,6 +273,14 @@ header { display: flex; justify-content: space-between; align-items: flex-start;
 h2 { font-size: 16px; line-height: 22px; }
 .workbench-heading p { margin: 3px 0 0; color: #656d78; font-size: 12px; line-height: 18px; }
 .workbench-empty { display: flex; align-items: center; gap: 4px; margin-top: 8px; color: #656d78; font-size: 13px; }
+.solution-queues { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; font-size: 13px; }
+.solution-queues span { margin-right: 2px; opacity: .8; }
+.solution-queues button { display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; background: transparent; border: 1px solid transparent; border-radius: 5px; color: inherit; font: inherit; cursor: pointer; }
+.solution-queues b { font-variant-numeric: tabular-nums; }
+.solution-queues button:hover { background: rgba(128,128,128,.09); }
+.solution-queues button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.solution-queues button[aria-pressed="true"] { color: #14664b; border-color: #288565; background: rgba(40,133,101,.08); font-weight: 600; }
+body.dark-mode-reverse .solution-queues button[aria-pressed="true"] { color: #70d1af; }
 ul { list-style: none; max-height: 260px; overflow: auto; margin: 8px 0; padding: 0; }
 li { padding: 12px 0; border-top: 1px solid rgba(128,128,128,.15); }
 .task-heading, .task-meta, .follow-note, .summary-actions { display: flex; align-items: center; gap: 5px 10px; }
@@ -277,6 +312,8 @@ h3 { margin-top: 14px; font-size: 14px; }
     .workbench-tabs.ivu-radio-group { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
     .workbench-tabs .ivu-radio-wrapper { height: auto; min-height: 32px; padding: 4px; text-align: center; white-space: normal; border: 1px solid #c5c8ce; border-radius: 4px; }
     .workbench-tabs .ivu-radio-wrapper-checked { border-color: currentColor; }
+    .solution-queues { gap: 2px; }
+    .solution-queues button { min-height: 34px; padding: 4px 6px; }
     .task-heading .ivu-btn { min-height: 32px; }
 }
 </style>
