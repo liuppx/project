@@ -30,6 +30,8 @@ class DocApiMapTest extends TestCase
             'api/project/gates/lists' => 'TaskDeliveryGateController::lists()',
             'api/project/gates/history' => 'TaskDeliveryGateController::history()',
             'api/project/gates/preview' => 'TaskDeliveryGateController::preview()',
+            'api/project/gates/submit' => 'TaskProposalController::submit()',
+            'api/project/gates/proposal' => 'TaskProposalController::proposal()',
         ] as $url => $expectedMethod) {
             $this->assertSame($expectedMethod, $byUrl[$url]['method'] ?? null, $url);
         }

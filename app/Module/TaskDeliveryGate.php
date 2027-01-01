@@ -91,12 +91,18 @@ class TaskDeliveryGate
         ProjectTaskDeliveryGate::whereTaskId($taskId)->delete();
     }
 
-    private static function authorizeConfiguration(ProjectTask $task, int $userid): bool
+    private static function authorizeConfiguration(ProjectTask $task, int $userid, string $kind): bool
     {
         $managed = ProjectTaskAutomation::whereTaskId($task->id)->exists();
-        if ($managed) {
+        if ($managed || ($kind === 'solution' && ($task->delivery_gates['solution']['proposal_mode'] ?? '') === 'structured')) {
             TaskAutomation::requireHuman();
         }
+        self::assertManager($task, $userid);
+        return $managed;
+    }
+
+    public static function assertManager(ProjectTask $task, int $userid): void
+    {
         if ($task->complete_at || $task->archived_at || $task->project?->archived_at) {
             throw new ApiException('请先重新打开任务再配置关卡');
         }
@@ -107,12 +113,30 @@ class TaskDeliveryGate
         if (!TaskReview::visibleTo($task, $userid)) {
             throw new ApiException('无任务权限');
         }
-        return $managed;
+    }
+
+    public static function assertReviewer(ProjectTask $task, int $reviewer): void
+    {
+        if (!ProjectUser::whereProjectId($task->project_id)->whereUserid($reviewer)->exists()) {
+            throw new ApiException('请指定项目内的关卡确认人');
+        }
+        if (!TaskReview::visibleTo($task, $reviewer)) {
+            throw new ApiException('请选择可查看该任务的项目成员');
+        }
     }
 
     public static function preview(ProjectTask $task, int $userid): array
     {
-        self::authorizeConfiguration($task, $userid);
+        self::authorizeConfiguration($task, $userid, 'solution');
+        $gate = $task->delivery_gates['solution'] ?? [];
+        if (($gate['proposal_mode'] ?? '') === 'structured') {
+            return [
+                'revision' => $gate['revision'],
+                'proposal' => $gate['proposal_snapshot'],
+                'preview_id' => self::structuredPreviewId($task, $gate),
+                'reassign_only' => $gate['status'] !== 'approved',
+            ];
+        }
         $snapshot = self::proposalSnapshot($task);
         unset($snapshot['captured_at']);
         return [
@@ -120,6 +144,11 @@ class TaskDeliveryGate
             'proposal' => $snapshot,
             'preview_id' => self::previewId($task, $snapshot),
         ];
+    }
+
+    private static function structuredPreviewId(ProjectTask $task, array $gate): string
+    {
+        return hash('sha256', json_encode([$task->id, $gate['revision'], $gate['proposal_id'], $gate['proposal_sha256']], JSON_THROW_ON_ERROR));
     }
 
     private static function previewId(ProjectTask $task, array $snapshot): string
@@ -133,18 +162,17 @@ class TaskDeliveryGate
     {
         return AbstractModel::transaction(function () use ($task, $userid, $kind, $reviewer, $revision, $previewId) {
             $locked = ProjectTask::whereId($task->id)->lockForUpdate()->firstOrFail();
-            $managed = self::authorizeConfiguration($locked, $userid);
-            if (!array_key_exists($kind, self::KINDS)
-                || !ProjectUser::whereProjectId($locked->project_id)->whereUserid($reviewer)->exists()) {
+            $managed = self::authorizeConfiguration($locked, $userid, $kind);
+            if (!array_key_exists($kind, self::KINDS)) {
                 throw new ApiException('请指定项目内的关卡确认人');
             }
-            if (!TaskReview::visibleTo($locked, $reviewer)) {
-                throw new ApiException('请选择可查看该任务的项目成员');
-            }
+            self::assertReviewer($locked, $reviewer);
             $gates = $locked->delivery_gates ?: [];
             if (($gates[$kind]['revision'] ?? 0) !== $revision) {
                 throw new ApiException('关卡已更新，请刷新后重试');
             }
+            $previous = $gates[$kind] ?? [];
+            $log = '配置任务确认关卡';
             $gates[$kind] = [
                 'reviewer_id' => $reviewer,
                 'revision' => $revision + 1,
@@ -153,7 +181,21 @@ class TaskDeliveryGate
                 'decided_by' => null,
                 'decided_at' => null,
             ];
-            if ($kind === 'solution') {
+            if ($kind === 'solution' && ($previous['proposal_mode'] ?? '') === 'structured') {
+                if ($previewId !== self::structuredPreviewId($locked, $previous)) {
+                    throw new ApiException('方案已变化，请重新预览后再发起评审');
+                }
+                if ($previous['status'] === 'approved') {
+                    // Only an explicit human re-open can withdraw a live approval.
+                    $gates[$kind] += $previous;
+                } else {
+                    if ($previous['reviewer_id'] === $reviewer) {
+                        return $gates;
+                    }
+                    $gates[$kind] = array_replace($previous, ['reviewer_id' => $reviewer, 'revision' => $revision + 1]);
+                    $log = '更换方案确认人';
+                }
+            } elseif ($kind === 'solution') {
                 $snapshot = self::proposalSnapshot($locked);
                 if ($previewId !== null && $previewId !== self::previewId($locked, $snapshot)) {
                     throw new ApiException('方案已变化，请重新预览后再发起评审');
@@ -169,15 +211,16 @@ class TaskDeliveryGate
             $locked->delivery_gates = $gates;
             $locked->save();
             self::syncIndex($locked);
-            $locked->addLog('配置任务确认关卡', ['gate_kind' => $kind, 'gate' => $gates[$kind]], $userid);
+            $locked->addLog($log, ['gate_kind' => $kind, 'gate' => $gates[$kind]], $userid);
             return $gates;
         });
     }
 
-    public static function decide(ProjectTask $task, int $userid, string $kind, int $revision, string $status, string $evidence): array
+    public static function decide(ProjectTask $task, int $userid, string $kind, int $revision, string $status, string $evidence,
+        ?int $proposalId = null, ?string $proposalSha = null): array
     {
         TaskAutomation::requireHuman();
-        return AbstractModel::transaction(function () use ($task, $userid, $kind, $revision, $status, $evidence) {
+        return AbstractModel::transaction(function () use ($task, $userid, $kind, $revision, $status, $evidence, $proposalId, $proposalSha) {
             $locked = ProjectTask::whereId($task->id)->lockForUpdate()->firstOrFail();
             $gates = $locked->delivery_gates ?: [];
             $gate = $gates[$kind] ?? null;
@@ -211,6 +254,9 @@ class TaskDeliveryGate
             }
             if ($kind === 'solution' && $status === 'approved' && empty($gate['proposal_snapshot'])) {
                 throw new ApiException('当前方案评审没有关联方案快照，请负责人重新发起评审');
+            }
+            if ($kind === 'solution' && ($gate['proposal_mode'] ?? '') === 'structured') {
+                TaskProposal::assertDecision($locked, $gate, $proposalId, $proposalSha, $status === 'approved');
             }
             $gates[$kind] = array_merge($gate, [
                 'revision' => $revision + 1,
@@ -267,6 +313,7 @@ class TaskDeliveryGate
                     'decided_at' => null,
                 ]);
                 if ($kind === 'solution') {
+                    $gates[$kind]['proposal_id'] = null;
                     $gates[$kind]['proposal_snapshot'] = null;
                     $gates[$kind]['proposal_version'] = null;
                     $gates[$kind]['proposal_sha256'] = null;
@@ -322,7 +369,7 @@ class TaskDeliveryGate
         $logs = ProjectLog::whereTaskId($task->parent_id ?: $task->id)
             ->when($task->parent_id, fn ($query) => $query->where('record->subtask->id', (int) $task->id),
                 fn ($query) => $query->whereNull('record->subtask->id'))
-            ->whereIn('detail', ['配置任务确认关卡', '记录任务关卡结论', '任务变更后重新确认关卡'])
+            ->whereIn('detail', ['配置任务确认关卡', '记录任务关卡结论', '任务变更后重新确认关卡', '更换方案确认人'])
             ->orderByDesc('id')->limit(max(1, min(100, $limit)))->get();
         return $logs->map(function (ProjectLog $log): ?array {
             $record = $log->record ?: [];
@@ -332,6 +379,7 @@ class TaskDeliveryGate
             }
             $action = match ($log->detail) {
                 '配置任务确认关卡' => 'submitted',
+                '更换方案确认人' => 'reassigned',
                 '记录任务关卡结论' => 'decision',
                 default => 'invalidated',
             };

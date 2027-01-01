@@ -18,6 +18,7 @@ export function proposalText(snapshot) {
 }
 
 export function proposalSummary(snapshot) {
+    if (snapshot.source === 'structured') return snapshot.document?.recommendation || snapshot.summary;
     const body = proposalText(snapshot);
     const recommendation = body.match(/^\*\*推荐方案\*\*[ \t]*(.+)$/m);
     return (recommendation?.[1] || body.replace(/^#+\s*/, '')).slice(0, 600);
@@ -26,12 +27,22 @@ export function proposalSummary(snapshot) {
 // The decision advances the gate revision once. A second submission can reuse the same digest.
 export function previousReview(history, revision) {
     const prior = history.find(item => item.kind === 'solution' && item.revision < revision
-        && item.action !== 'invalidated');
+        && (item.action === 'submitted' || item.action === 'decision'));
     return prior?.proposal_snapshot ? prior : null;
 }
 
 // Keep separate changes separate. For unusually large documents compare the whole block.
-export function proposalChanges(before, after) {
+export function proposalChanges(before, after, labels = {}) {
+    if (before.source === 'structured' || after.source === 'structured') {
+        if (!proposalReady(before) || !proposalReady(after)) return null;
+        const left = sections(before, labels);
+        const right = sections(after, labels);
+        return [...new Set([...Object.keys(left), ...Object.keys(right)])].flatMap(field => {
+            const removed = left[field] || [];
+            const added = right[field] || [];
+            return JSON.stringify(removed) === JSON.stringify(added) ? [] : [{field, removed, added}];
+        });
+    }
     const lines = snapshot => [snapshot.title, ...proposalText(snapshot).split(/\r?\n/)];
     const left = lines(before);
     const right = lines(after);
@@ -65,4 +76,46 @@ export function proposalChanges(before, after) {
         }
     }
     return changes;
+}
+
+export function proposalReady(snapshot) {
+    return snapshot?.source !== 'structured' || !!snapshot.document;
+}
+
+// A late or mismatched response must never be used to render another task's decision.
+export function matchesProposal(snapshot, detail, task) {
+    return detail?.source === 'structured' && detail.schema_version === 2
+        && detail.task_id === Number(task.id) && detail.project_id === Number(task.project_id)
+        && detail.proposal_id === snapshot.proposal_id && detail.sha256 === snapshot.sha256
+        && detail.document?.schema_version === 2
+        && detail.document.task_binding?.task_id === detail.task_id
+        && detail.document.task_binding?.project_id === detail.project_id;
+}
+
+export function proposalLines(items) {
+    return [].concat(items).map(item => {
+        if (typeof item === 'string') return item;
+        const join = (value, separator) => Array.isArray(value) ? value.join(separator) : value;
+        return [item.id, item.name, item.option, item.tradeoffs, item.reason, item.description, item.kind,
+            join(item.acceptance_criteria, '、'), item.expected, item.repository, item.case_id, item.location,
+            join(item.command, ' ')].filter(Boolean).join(' · ');
+    });
+}
+
+function sections(snapshot, labels) {
+    const result = {title: [snapshot.title]};
+    if (snapshot.source !== 'structured') return {...result, content: [proposalText(snapshot)]};
+    const doc = snapshot.document;
+    for (const key of ['recommendation', 'background', 'estimated_time', 'estimated_cost', 'flow',
+        'change_scope', 'risks', 'rollback', 'acceptance_criteria', 'options', 'comparison', 'test_plan',
+        'document_url', 'next_step', 'summary', 'decision_points', 'documentation_impact', 'rollout']) {
+        if (doc[key]) result[key] = proposalLines(doc[key]);
+    }
+    result.design_scope = doc.design_scope.flatMap(scope => [
+        scope.repository,
+        ...['document_roots', 'document_paths', 'index_paths', 'required_checks']
+            .flatMap(key => (scope[key] || []).map(line => (labels[key] || key) + ' · ' + line)),
+        scope.review_required ? labels.required || 'required' : labels.optional || 'optional',
+    ]);
+    return result;
 }

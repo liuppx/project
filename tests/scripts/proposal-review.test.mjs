@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {previousReview, proposalChanges, proposalSummary, proposalText, solutionReference}
+import {matchesProposal, previousReview, proposalChanges, proposalLines, proposalReady, proposalSummary, proposalText, solutionReference}
     from '../../resources/assets/js/pages/manage/components/proposalReview.mjs';
 
 function proposal(version, body) {
@@ -58,4 +58,51 @@ test('bound work on many lines and keep complete text available', () => {
     const changed = proposalChanges(large, {...large, content: large.content + '最后一项'});
     assert.equal(changed.length, 1);
     assert.equal(changed[0].added.at(-1), '最后一项');
+});
+
+const structured = {
+    title: '发布方案', source: 'structured', schema_version: 2, proposal_id: 2, sha256: '0'.repeat(64),
+    project_id: 6, task_id: 1, summary: '逐步上线',
+    document: {
+        schema_version: 2, task_binding: {task_id: 1, project_id: 6}, recommendation: '逐步上线',
+        flow: ['灰度', '观察'], risks: ['网络中断'], rollback: '切回旧版', estimated_cost: '2 美元',
+        design_scope: [{repository: 'org/app', document_paths: ['docs/a.md'], review_required: true}],
+    },
+};
+
+test('compare structured fields without transport metadata or mistaking unresolved content for unchanged text', () => {
+    const after = structuredClone(structured);
+    after.document.agent = {models: [{id: 'other'}]};
+    after.document.revision_note = '回应上轮意见';
+    assert.deepEqual(proposalChanges(structured, after), []);
+    after.document.rollback = '超时即切回旧版';
+    after.document.flow.push('放量');
+    after.document.design_scope[0].review_required = false;
+    const changes = proposalChanges(structured, after, {required: '需要', optional: '可选'});
+    assert.deepEqual(changes.map(item => item.field), ['flow', 'rollback', 'design_scope']);
+    assert.equal(changes[1].removed[0], '切回旧版');
+    assert.equal(changes[2].added.at(-1), '可选');
+    assert.equal(proposalChanges(structured, {...after, document: null}), null);
+    assert.equal(proposalChanges(first, structured)[0].field, 'content');
+    assert.equal(proposalSummary(structured), '逐步上线');
+    assert.equal(solutionReference(structured), '');
+});
+
+test('retain traceable criterion IDs and coverage in structured plans', () => {
+    assert.deepEqual(proposalLines([{id: 'AC-1', description: '能够登录'}, '兼容旧版']), ['AC-1 · 能够登录', '兼容旧版']);
+    assert.deepEqual(proposalLines([{id: 'T-1', kind: 'e2e', acceptance_criteria: ['AC-1', 'AC-2'],
+        expected: '进入首页', repository: 'org/tester', case_id: 'PJ-AUTO-021'}]),
+        ['T-1 · e2e · AC-1、AC-2 · 进入首页 · org/tester · PJ-AUTO-021']);
+});
+
+test('require an exact task, project and proposal reference when hydrating a historical version', () => {
+    const task = {id: 1, project_id: 6};
+    const ref = {...structured, document: undefined};
+    assert.equal(proposalReady(ref), false);
+    assert.equal(proposalReady(first), true);
+    assert.equal(matchesProposal(ref, structured, task), true);
+    for (const mismatch of [{project_id: 1}, {task_id: 2}, {proposal_id: 1}, {sha256: 'another'},
+        {schema_version: 3}, {document: null}, {document: {...structured.document, task_binding: {task_id: 7, project_id: 6}}}]) {
+        assert.equal(matchesProposal(ref, {...structured, ...mismatch}, task), false);
+    }
 });

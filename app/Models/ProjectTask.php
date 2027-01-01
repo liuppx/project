@@ -1858,7 +1858,9 @@ class ProjectTask extends AbstractModel
             ];
         }
         if ($record) {
-            $array['record'] = $record;
+            // Keep a full 10,000-character review, including non-BMP text, inside the TEXT log column.
+            $array['record'] = isset($record['gate_kind'])
+                ? Base::array2json($record, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) : $record;
         }
         if ($taskOnly) {
             $array['task_only'] = $taskOnly;

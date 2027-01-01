@@ -16,6 +16,7 @@ use App\Http\Controllers\Api\AssistantController;
 use App\Http\Controllers\Api\ProjectController;
 use App\Http\Controllers\Api\ProjectTemplateController;
 use App\Http\Controllers\Api\TaskDeliveryGateController;
+use App\Http\Controllers\Api\TaskProposalController;
 use App\Http\Controllers\Api\ProjectAutomationController;
 use App\Http\Controllers\Api\TaskAutomationController;
 use App\Http\Controllers\Api\ProjectIntegrationController;
@@ -66,6 +67,8 @@ Route::prefix('api')->middleware(['webapi'])->group(function () {
     Route::get('project/gates/lists', TaskDeliveryGateController::class)->defaults('method', 'lists');
     Route::get('project/gates/history', TaskDeliveryGateController::class)->defaults('method', 'history');
     Route::get('project/gates/preview', TaskDeliveryGateController::class)->defaults('method', 'preview');
+    Route::post('project/gates/submit', TaskProposalController::class)->defaults('method', 'submit');
+    Route::get('project/gates/proposal', TaskProposalController::class)->defaults('method', 'proposal');
     Route::post('project/gates/save', TaskDeliveryGateController::class)->defaults('method', 'save');
     Route::post('project/gates/decide', TaskDeliveryGateController::class)->defaults('method', 'decide');
     Route::any('project/{method}',                      ProjectController::class);
