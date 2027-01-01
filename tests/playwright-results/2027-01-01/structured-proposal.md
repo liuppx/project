@@ -24,6 +24,12 @@
 
 最后一轮使用本地静态资源副本。临时测试夹具在页面中加载 AgentWorkbench、TaskReviewSummary、TaskDeliveryGates、TaskProposal 和 TaskProposalDocument 的候选实现与对应样式。没有启动前端开发服务或生成新版发布包。发版后还需对正式同版制品运行 PJ-AUTO-020/021。
 
+### v0.0.61 正式页面复测
+
+在新的隔离实例使用 `0c7dc39` 后端与 v0.0.61 原始静态资源，Tester 取合并 #131 后的 `2a4d6f5`。没有替换网页组件。PJ-AUTO-020/021 首轮 2 项通过，13.2 秒。完整审核用例 PJ-AUTO-014 至 021 共 8 项通过，34.8 秒。两次均为 1 个 worker，0 重试。
+
+本次复测确认结构化方案与旧讨论方案的整页流程。下面的工作台提示属于后续合并的 Project #89，仍需对应的正式 Web 和 Tester #132 复测。
+
 ### PJ-AUTO-021 的两轮决定
 
 | 场景 | 真实浏览器截图 |
