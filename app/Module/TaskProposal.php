@@ -42,9 +42,10 @@ final class TaskProposal
             if (($current['status'] ?? '') === 'approved') {
                 throw new ApiException('方案已通过，请负责人重新发起评审后再提交');
             }
-            if (($current['status'] ?? '') === 'rejected' && empty($document['revision_note'])) {
+            if (($current['status'] ?? '') === 'rejected' && !isset($document['revision_note'])) {
                 throw new ApiException('请说明本轮如何回应上轮退回意见');
             }
+            TaskProposalRevision::verify($locked, $current, $document);
 
             $proposal = ProjectTaskProposal::createInstance([
                 'project_id' => $locked->project_id, 'task_id' => $locked->id, 'submitted_by' => $userId,
@@ -59,6 +60,9 @@ final class TaskProposal
                 'proposal_version' => $snapshot['proposal_version'], 'proposal_sha256' => $sha,
                 'proposal_snapshot' => $snapshot, 'proposal_message_id' => null,
             ];
+            if (isset($current['revision_request'])) {
+                $gate['revision_request'] = $current['revision_request'];
+            }
             if ($record) {
                 $gate['managed'] = true;
             }
@@ -105,7 +109,7 @@ final class TaskProposal
         $matches = ($current['proposal_id'] ?? null) === $proposalId && $current['proposal_sha256'] === $proposal->sha256;
         return self::reference($proposal, $document) + [
             'task_id' => (int) $task->id, 'project_id' => (int) $task->project_id,
-            'document' => $document, 'current_gate' => $matches ? $current : null,
+            'document' => $document, 'current_gate' => $matches ? $current : null, 'itemized_feedback_available' => true,
         ];
     }
 

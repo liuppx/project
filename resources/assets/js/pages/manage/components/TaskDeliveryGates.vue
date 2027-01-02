@@ -18,7 +18,8 @@
                     </Button>
                 </div>
                 <p v-if="row.gate.proposal_mode === 'structured' && (row.gate.blocker === 'proposal' || row.gate.status === 'rejected')" class="gate-hint">
-                    {{$L('请负责人用 yeying-project 提交修订方案，提交后由原确认人审核。')}}
+                    <template v-if="row.gate.revision_request">{{$L('负责人需逐项回应 (*) 条退回意见，提交后由当前确认人复审。', row.gate.revision_request.count)}}</template>
+                    <template v-else>{{$L('请负责人用 yeying-project 提交修订方案，提交后由原确认人审核。')}}</template>
                 </p>
                 <p v-else-if="row.gate.blocker" class="gate-hint">{{blockerName(row.gate.blocker)}}</p>
                 <template v-if="row.kind === 'solution' && currentProposal">
@@ -136,8 +137,13 @@
                     </RadioGroup>
                 </FormItem>
                 <FormItem :label="$L('结论与证据')">
+                    <div v-if="canRequestResponses" class="itemized-feedback">
+                        <Checkbox v-model="decision.itemized" :disabled="saving">{{$L('要求逐项回应')}}</Checkbox>
+                        <span v-if="feedback" role="status">{{$L('每行一条，已填 (*) / 12 条', feedback.count)}}</span>
+                    </div>
                     <textarea v-model="decision.evidence" class="ivu-input" :aria-label="$L('结论与证据')" :rows="4" :maxlength="evidenceLimit"
-                           :placeholder="decision.status === 'rejected' ? $L('说明需要补充什么，以及再次审核的条件') : $L('填写核验结果和依据')"></textarea>
+                           :placeholder="feedback ? $L('每行写一条意见，重提时需逐项说明处理结果和依据') : decision.status === 'rejected' ? $L('说明需要补充什么，以及再次审核的条件') : $L('填写核验结果和依据')"></textarea>
+                    <p v-if="feedbackError" class="feedback-error" role="alert">{{feedbackError}}</p>
                     <p v-if="solutionReference">{{$L('通过后，系统会自动关联本轮方案。')}}</p>
                     <p v-if="decision.evidence.length > evidenceLimit" role="alert">{{$L('请将依据缩短至 (*) 字以内', evidenceLimit)}}</p>
                     <p v-if="referenceConflict" role="alert">{{$L('请移除手填的方案标识，系统会自动关联本轮方案。')}}</p>
@@ -191,7 +197,7 @@ import UserSelect from "../../../components/UserSelect.vue";
 import MarkdownIt from 'markdown-it';
 import TaskProposal from './TaskProposal.vue';
 import TaskProposalDocument from './TaskProposalDocument.vue';
-import {decisionEvidence, hasSolutionReference, matchesProposal, previousReview, proposalReady, proposalText, proposalWaitLabel, solutionReference} from './proposalReview.mjs';
+import {canRequestResponses, decisionEvidence, feedbackLines, hasSolutionReference, matchesProposal, previousReview, proposalReady, proposalText, proposalWaitLabel, solutionReference} from './proposalReview.mjs';
 
 // Review untrusted text without enabling chat actions, inline HTML or external images.
 const markdown = new MarkdownIt({html: false, breaks: true}).disable('image');
@@ -218,7 +224,7 @@ export default {
             configureVisible: false, decisionVisible: false, snapshotVisible: false, selectedProposal: null, proposalCache: {},
             preview: null, previewLoading: false, previewSequence: 0, historyError: '',
             configuration: {kind: 'solution', reviewers: [], revision: 0},
-            decision: {kind: '', revision: 0, status: '', evidence: ''},
+            decision: {kind: '', revision: 0, status: '', evidence: '', itemized: false},
         };
     },
     computed: {
@@ -289,12 +295,20 @@ export default {
         referenceConflict() {
             return !!this.solutionReference && hasSolutionReference(this.decision.evidence);
         },
+        canRequestResponses() { return canRequestResponses(this.decision); },
+        feedback() { return this.canRequestResponses && this.decision.itemized ? feedbackLines(this.decision.evidence) : null; },
+        feedbackError() {
+            if (this.feedback?.error === 'duplicate') return this.$L('第 (*) 条意见重复，请合并或改写。', this.feedback.item);
+            if (this.feedback?.error === 'length') return this.$L('第 (*) 条意见超过 500 字，请缩短。', this.feedback.item);
+            return this.feedback?.error ? this.$L('请填写 1 至 12 条不同的退回意见。') : '';
+        },
         validDecision() {
-            if (this.readonly || !proposalReady(this.decision.proposalSnapshot)) return false;
+            if (this.readonly || this.feedbackError || !proposalReady(this.decision.proposalSnapshot)) return false;
             return !this.referenceConflict && this.decision.evidence.length <= this.evidenceLimit && this.decision.evidence.trim() && (this.decision.status === 'rejected' || (this.decision.allowApproval && this.decision.status === 'approved'));
         },
     },
     watch: {
+        'decision.status'() { this.decision.itemized = false; },
         'task.id': {
             immediate: true,
             handler() {
@@ -354,7 +368,8 @@ export default {
                     this.$set(cache, key, {error: this.$L('方案版本不匹配，请重新读取。')});
                     return;
                 }
-                this.$set(cache, key, {detail: {...ref, document: data.document}});
+                this.$set(cache, key, {detail: {...ref, document: data.document,
+                    itemized_feedback_available: data.itemized_feedback_available === true}});
             } catch ({msg}) {
                 if (cache === this.proposalCache) this.$set(cache, key, {error: msg || this.$L('加载失败')});
             }
@@ -467,7 +482,7 @@ export default {
             if (kind === 'solution' && !proposalReady(snapshot)) return;
             this.saveError = '';
             this.decision = {
-                kind, revision: gate.revision, status: gate.can_approve === false ? 'rejected' : '', evidence: '',
+                kind, revision: gate.revision, status: gate.can_approve === false ? 'rejected' : '', evidence: '', itemized: false,
                 allowApproval: gate.can_approve !== false, blocker: gate.blocker,
                 proposalSnapshot: kind === 'solution' ? snapshot : null,
                 taskRevision: this.review?.revision, sha: this.review?.head_sha, pull: this.review?.pull_number,
@@ -490,6 +505,7 @@ export default {
             const reference = this.solutionReference ? '\n\n' + this.solutionReference : '';
             const binding = proposalSnapshot?.source === 'structured'
                 ? {proposal_id: proposalSnapshot.proposal_id, proposal_sha256: proposalSnapshot.sha256} : {};
+            if (this.feedback) binding.feedback_mode = 'lines';
             return this.save('decide', {kind, revision, status, evidence: evidence.trim() + reference, ...binding});
         },
         refresh() {
@@ -514,7 +530,11 @@ export default {
                 this.loadedGates = data;
                 this.configureVisible = false;
                 this.decisionVisible = false;
-                if (action !== 'decide' || !this.inlineDecision) $A.messageSuccess(msg);
+                if (payload.feedback_mode && !data.solution?.revision_request) {
+                    $A.messageWarning('已退回，但服务未确认逐项回应要求，请核对关卡记录。');
+                } else if (action !== 'decide' || !this.inlineDecision) {
+                    $A.messageSuccess(msg);
+                }
                 if (this.alert) return;
                 if (this.review) {
                     // Only a confirmed write can start the next-review flow. Keep evidence local to this form.
@@ -538,6 +558,10 @@ export default {
 
 <style scoped>
 textarea.ivu-input { height: auto; resize: vertical; }
+.itemized-feedback { display: flex; flex-wrap: wrap; gap: 0 8px; justify-content: space-between; align-items: baseline; }
+.itemized-feedback span { font-size: 12px; font-variant-numeric: tabular-nums; }
+.feedback-error { color: #ab3826; line-height: 1.6; margin-top: 4px; }
+body.dark-mode-reverse .feedback-error { color: #ffae9a; }
 .task-delivery-gates { margin: 12px 0; overflow-wrap: anywhere; }
 summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
 .gate-row { padding: 8px 0; border-top: 1px solid rgba(128,128,128,.18); }

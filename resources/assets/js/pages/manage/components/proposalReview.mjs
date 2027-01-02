@@ -9,6 +9,26 @@ export function hasSolutionReference(text) {
     return /\bsolution:[a-f0-9]{16}\b/.test(text);
 }
 
+export function canRequestResponses(decision) {
+    const snapshot = decision.proposalSnapshot;
+    return decision.kind === 'solution' && decision.status === 'rejected' && snapshot?.source === 'structured'
+        && snapshot.itemized_feedback_available === true && proposalReady(snapshot);
+}
+
+// Match the API's non-empty lines and count Unicode code points, including supplementary characters.
+export function feedbackLines(evidence) {
+    const lines = evidence.split(/\r\n?|\n/).map(line => line.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '')).filter(Boolean);
+    const count = lines.length;
+    if (count < 1 || count > 12) return {count, error: 'count'};
+    const seen = new Set();
+    for (const [index, line] of lines.entries()) {
+        if (seen.has(line)) return {count, error: 'duplicate', item: index + 1};
+        if ([...line].length > 500) return {count, error: 'length', item: index + 1};
+        seen.add(line);
+    }
+    return {count};
+}
+
 // Match only the suffix written by the approval form. Keep the audit record intact.
 export function decisionEvidence(kind, record) {
     const {evidence, status, proposal_snapshot: snapshot, proposal_version: version} = record;

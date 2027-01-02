@@ -93,7 +93,7 @@ final class TaskProposalDocument
         $data = json_decode($raw, true, 12);
         self::check(is_array($data) && ($data['schema_version'] ?? null) === 2
             && !array_diff(array_keys($data), self::TEXT, self::LISTS, self::OPTIONAL,
-                ['schema_version', 'task_binding', 'design_scope', 'agent', 'comparison', 'decision_points'])
+                ['schema_version', 'task_binding', 'design_scope', 'agent', 'comparison', 'decision_points', 'revision_response'])
             && self::encode($data) === $raw, 'document');
         foreach (self::TEXT as $field) {
             self::text($data[$field] ?? null, $field, str_starts_with($field, 'estimated_') ? 160 : 4000);
@@ -115,6 +115,9 @@ final class TaskProposalDocument
         foreach (self::OPTIONAL as $field) {
             if (array_key_exists($field, $data)) {
                 self::text($data[$field], $field, 2000);
+                if ($field === 'revision_note') {
+                    self::check((bool) preg_match('/\S/u', $data[$field]), $field);
+                }
             }
         }
         if (isset($data['document_url'])) {

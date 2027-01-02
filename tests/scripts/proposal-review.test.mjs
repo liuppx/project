@@ -1,7 +1,29 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {decisionEvidence, hasSolutionReference, matchesProposal, previousReview, proposalChanges, proposalLines, proposalReady, proposalSummary, proposalText, proposalWaitLabel, solutionReference}
+import {canRequestResponses, decisionEvidence, feedbackLines, hasSolutionReference, matchesProposal, previousReview, proposalChanges, proposalLines, proposalReady, proposalSummary, proposalText, proposalWaitLabel, solutionReference}
     from '../../resources/assets/js/pages/manage/components/proposalReview.mjs';
+
+test('only a structured rejection with explicit server support offers itemized feedback', () => {
+    const proposalSnapshot = {source: 'structured', document: {}, itemized_feedback_available: true};
+    const decision = {kind: 'solution', status: 'rejected', proposalSnapshot};
+    assert.equal(canRequestResponses(decision), true);
+    for (const changes of [{status: 'approved'}, {kind: 'deployment'}, {proposalSnapshot: null},
+        ...[{source: 'lifecycle_message'}, {document: null}, {itemized_feedback_available: undefined},
+            {itemized_feedback_available: 'true'}].map(snapshot => ({proposalSnapshot: {...proposalSnapshot, ...snapshot}}))]) {
+        assert.equal(canRequestResponses({...decision, ...changes}), false);
+    }
+});
+
+test('feedback validation counts nonempty distinct items and Unicode code points', () => {
+    assert.deepEqual(feedbackLines(' 回滚\r\n　\n 第二条 \r第三条'), {count: 3});
+    assert.deepEqual(feedbackLines('　\n '), {count: 0, error: 'count'});
+    assert.deepEqual(feedbackLines('a\n\n　a '), {count: 2, error: 'duplicate', item: 2});
+    assert.deepEqual(feedbackLines('🚀'.repeat(500)), {count: 1});
+    assert.deepEqual(feedbackLines('a\n' + '中'.repeat(501)), {count: 2, error: 'length', item: 2});
+    const lines = Array.from({length: 13}, (_, i) => String(i));
+    assert.deepEqual(feedbackLines(lines.join('\n')), {count: 13, error: 'count'});
+    assert.deepEqual(feedbackLines(lines.slice(1).join('\n')), {count: 12});
+});
 
 test('round waits distinguish same-second decisions, revision delays and unknown history', () => {
     const translate = (text, ...args) => {

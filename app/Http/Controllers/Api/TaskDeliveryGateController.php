@@ -63,6 +63,11 @@ class TaskDeliveryGateController extends AbstractController
         $task = ProjectTask::userTask((int) Request::input('task_id'));
         $id = Request::input('proposal_id');
         $sha = Request::input('proposal_sha256');
+        $mode = Request::input('feedback_mode');
+        if ((Request::has('feedback_mode') && ($mode !== 'lines' || !is_string(Request::input('evidence'))))
+            || is_array(Request::input('evidence'))) {
+            throw new ApiException('参数错误');
+        }
         if (Request::hasAny(['proposal_id', 'proposal_sha256']) && (Request::input('kind') !== 'solution'
             || !(is_int($id) || is_string($id)) || !preg_match('/^[1-9][0-9]*$/D', (string) $id)
             || !is_string($sha) || !preg_match('/^[a-f0-9]{64}$/D', $sha))) {
@@ -70,7 +75,7 @@ class TaskDeliveryGateController extends AbstractController
         }
         $gates = TaskDeliveryGate::decide($task, $user->userid, (string) Request::input('kind'),
             (int) Request::input('revision'), (string) Request::input('status'), (string) Request::input('evidence'),
-            (int) $id, $sha);
+            (int) $id, $sha, $mode === 'lines');
         return Base::retSuccess('保存成功', $gates);
     }
 }

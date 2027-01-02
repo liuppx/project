@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Exceptions\ApiException;
+use App\Http\Controllers\Api\TaskDeliveryGateController;
 use App\Http\Controllers\Api\TaskProposalController;
 use App\Models\AutomationToken;
 use App\Models\ProjectAutomationVersion;
@@ -163,6 +164,94 @@ class TaskProposalTest extends TestCase
             $this->assertNull($snapshot['current_gate']);
         }
         $this->denied(fn () => $this->submit($second, 5), '任务已变化');
+    }
+
+    public function test_itemized_revision_survives_reassignment_and_requires_exact_answers_until_decision(): void
+    {
+        $task = ProjectTask::findOrFail(1);
+        $first = $this->submit($this->document())['gate'];
+        $this->identity(1);
+        $decision = ['task_id' => 1, 'kind' => 'solution', 'status' => 'rejected', 'revision' => 1,
+            'proposal_id' => $first['proposal_id'], 'proposal_sha256' => $first['proposal_sha256'],
+            'feedback_mode' => 'lines', 'evidence' => "给出停止条件\r\n\n　补充验收范围"];
+        $decide = function (array $overrides = []) use ($decision) {
+            request()->replace($overrides + $decision);
+            return (new TaskDeliveryGateController)->decide()['data']['solution'];
+        };
+        $this->denied(fn () => $decide(['feedback_mode' => 'auto']), '参数错误');
+        $this->denied(fn () => $decide(['status' => 'approved']), '退回结构化方案');
+        foreach (["1\n1", str_repeat('中', 501), implode("\n", range(1, 13)), '　'] as $text) {
+            $this->denied(fn () => $decide(['evidence' => $text]), '每行一条');
+        }
+        $this->assertCount(1, TaskDeliveryGate::history($task));
+        $returned = $decide();
+        $this->assertSame($decision['evidence'], $returned['evidence']);
+        $request = ['proposal_id' => $first['proposal_id'], 'decision_revision' => 2, 'count' => 2];
+        $this->assertSame($request, $returned['revision_request']);
+        $preview = TaskDeliveryGate::preview($task->fresh(), 1);
+        $reassigned = TaskDeliveryGate::configure($task, 1, 'solution', 3, 2, $preview['preview_id'])['solution'];
+        $this->assertSame($request, $reassigned['revision_request']);
+        $this->identity(2, []);
+        $doc = $this->document();
+        $doc['revision_note'] = '补充停止条件，保留验收范围';
+        $doc['rollback'] = '错误率超过 1% 时停止';
+        $answers = ['proposal_id' => $first['proposal_id'], 'decision_revision' => 2, 'items' => [
+            ['request' => '给出停止条件', 'outcome' => 'changed', 'response' => '增加错误率阈值', 'evidence' => '见回滚方案'],
+            ['request' => '补充验收范围', 'outcome' => 'retained', 'response' => '仅评审版本回看', 'evidence' => '验收标准第一项'],
+        ]];
+        $this->denied(fn () => $this->submit($doc, 3), '逐项回应');
+        $this->denied(fn () => $this->submit(['revision_note' => '　'] + $doc + ['revision_response' => $answers], 3), '请检查方案字段');
+        foreach (['proposal_id' => 555, 'decision_revision' => 3, 'items' => [$answers['items'][0]], 'extra' => true] as $k => $v) {
+            $this->denied(fn () => $this->submit($doc + ['revision_response' => [$k => $v] + $answers], 3), '逐项回应');
+        }
+        foreach (['request' => '补充验收范围', 'outcome' => 'approved', 'response' => '　', 'evidence' => str_repeat('a', 1001),
+            'unknown' => '不应发送'] as $key => $value) {
+            $bad = $answers;
+            $bad['items'][0][$key] = $value;
+            $this->denied(fn () => $this->submit($doc + ['revision_response' => $bad], 3), '按原顺序');
+        }
+        $this->assertSame(1, ProjectTaskProposal::count());
+        $doc['revision_response'] = $answers;
+        $second = $this->submit($doc, 3)['gate'];
+        $this->assertFalse($this->submit($doc, 3)['created']);
+        $this->assertSame($request, $second['revision_request']);
+        $this->assertSame(3, $second['reviewer_id']);
+        $this->assertSame('pending', $second['status']);
+        $this->assertStringNotContainsString('增加错误率阈值', json_encode(TaskDeliveryGate::history($task), JSON_UNESCAPED_UNICODE));
+        $detail = TaskProposal::detail($task->fresh(), $second['proposal_id']);
+        $this->assertTrue($detail['itemized_feedback_available']);
+        $this->assertEquals($doc, $detail['document']);
+        $this->denied(fn () => $this->submit($this->document(), 4), '逐项回应');
+        $doc['revision_response']['items'][1]['response'] = '仍然聚焦版本回看';
+        $third = $this->submit($doc, 4)['gate'];
+        $this->identity(3);
+        $approved = TaskDeliveryGate::decide($task, 3, 'solution', 5, 'approved', '同意保留验收范围',
+            $third['proposal_id'], $third['proposal_sha256'])['solution'];
+        $this->assertArrayNotHasKey('revision_request', $approved);
+        $this->assertEquals($answers, TaskProposal::detail($task->fresh(), $second['proposal_id'])['document']['revision_response']);
+    }
+
+    public function test_itemized_feedback_cannot_be_invented_or_carried_to_another_rejection_or_task_revision(): void
+    {
+        $task = ProjectTask::findOrFail(1);
+        $doc = $this->document();
+        $response = ['proposal_id' => 1, 'decision_revision' => 2, 'items' => [
+            ['request' => '回退条件', 'outcome' => 'changed', 'response' => '已补充', 'evidence' => '回滚方案第一行'],
+        ]];
+        $this->denied(fn () => $this->submit($doc + ['revision_response' => $response]), '不匹配');
+        $this->assertSame(0, ProjectTaskProposal::count());
+        $first = $this->submit($doc)['gate'];
+        $this->identity(1);
+        TaskDeliveryGate::decide($task, 1, 'solution', 1, 'rejected', '回退条件', $first['proposal_id'], $first['proposal_sha256'], true);
+        $doc['revision_note'] = '已回应上轮要求';
+        $doc['revision_response'] = $response;
+        $next = $this->submit($doc, 2)['gate'];
+        TaskDeliveryGate::decide($task, 1, 'solution', 3, 'rejected', '回退条件', $next['proposal_id'], $next['proposal_sha256'], true);
+        $doc['revision_note'] = '再次调整';
+        $this->denied(fn () => $this->submit($doc, 4), '逐项回应');
+        $this->identity(2);
+        $task->fresh()->updateTask(['name' => '版本变更']);
+        $this->assertArrayNotHasKey('revision_request', $task->fresh()->delivery_gates['solution']);
     }
 
     public function test_review_reassignment_preserves_content_and_an_explicit_human_reopen_withdraws_approval(): void

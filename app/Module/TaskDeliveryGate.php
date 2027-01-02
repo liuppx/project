@@ -229,10 +229,10 @@ class TaskDeliveryGate
     }
 
     public static function decide(ProjectTask $task, int $userid, string $kind, int $revision, string $status, string $evidence,
-        ?int $proposalId = null, ?string $proposalSha = null): array
+        ?int $proposalId = null, ?string $proposalSha = null, bool $itemized = false): array
     {
         TaskAutomation::requireHuman();
-        return AbstractModel::transaction(function () use ($task, $userid, $kind, $revision, $status, $evidence, $proposalId, $proposalSha) {
+        return AbstractModel::transaction(function () use ($task, $userid, $kind, $revision, $status, $evidence, $proposalId, $proposalSha, $itemized) {
             $locked = ProjectTask::whereId($task->id)->lockForUpdate()->firstOrFail();
             $gates = $locked->delivery_gates ?: [];
             $gate = $gates[$kind] ?? null;
@@ -277,6 +277,13 @@ class TaskDeliveryGate
                 'decided_by' => $userid,
                 'decided_at' => now()->toDateTimeString(),
             ]);
+            unset($gates[$kind]['revision_request']);
+            if ($itemized) {
+                if ($kind !== 'solution') {
+                    throw new ApiException('只有退回结构化方案时可以要求逐项回应');
+                }
+                $gates[$kind]['revision_request'] = TaskProposalRevision::request($gates[$kind]);
+            }
             $locked->delivery_gates = $gates;
             $locked->save();
             self::syncIndex($locked);
@@ -328,6 +335,7 @@ class TaskDeliveryGate
                     'decided_at' => null,
                 ]);
                 if ($kind === 'solution') {
+                    unset($gates[$kind]['revision_request']);
                     $gates[$kind]['proposal_id'] = null;
                     $gates[$kind]['proposal_snapshot'] = null;
                     $gates[$kind]['proposal_version'] = null;

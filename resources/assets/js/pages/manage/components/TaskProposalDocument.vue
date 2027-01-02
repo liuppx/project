@@ -18,6 +18,7 @@
                 <p>{{doc.revision_note}}</p>
             </div>
         </slot>
+        <TaskProposalResponses v-if="doc.revision_response" :items="doc.revision_response.items"/>
         <div class="context"><strong>{{$L('需求背景')}}</strong><p>{{doc.background}}</p></div>
         <figure>
             <figcaption>{{$L('方案流程')}}</figcaption>
@@ -72,9 +73,11 @@
 
 <script>
 import {proposalLines} from './proposalReview.mjs';
+import TaskProposalResponses from './TaskProposalResponses.vue';
 
 export default {
     name: 'TaskProposalDocument',
+    components: {TaskProposalResponses},
     props: {doc: {type: Object, required: true}, full: Boolean},
     computed: {
         model() { return (this.doc.agent.models.find(item => item.role === 'primary') || this.doc.agent.models[0])?.id; },

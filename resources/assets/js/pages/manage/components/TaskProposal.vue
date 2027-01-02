@@ -8,7 +8,7 @@
         <p v-if="snapshot.source !== 'structured'" class="source">{{snapshot.source === 'lifecycle_message' ? $L('任务讨论方案') : $L('任务标题与摘要')}}</p>
         <p v-if="!snapshot.document" class="proposal-summary">{{summary || snapshot.title}}</p>
         <component :is="snapshot.document ? 'TaskProposalDocument' : 'div'" :doc="snapshot.document">
-            <div v-if="previous && previous.status === 'rejected'" class="feedback">
+            <div v-if="previous && previous.status === 'rejected' && !snapshot.document?.revision_response" class="feedback">
                 <strong>{{$L('上轮退回意见')}}</strong>
                 <p>{{previous.evidence}}</p>
             </div>

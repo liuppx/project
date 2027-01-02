@@ -67,6 +67,7 @@ final class TaskProposalAlertView
                         throw new ApiException('方案版本不可用，请重新读取');
                     }
                     $snapshot['document'] = $detail['document'];
+                    $snapshot['itemized_feedback_available'] = $detail['itemized_feedback_available'];
                 }
                 $card['snapshot'] = $snapshot;
             }
