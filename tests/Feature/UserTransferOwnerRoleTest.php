@@ -21,7 +21,6 @@ class UserTransferOwnerRoleTest extends TestCase
         $msg = $e->getMessage();
         return str_contains($msg, 'swoole')
             || str_contains($msg, 'Swoole')
-            || str_contains($msg, 'AbstractData::__wakeup')
             || str_contains($msg, 'Undefined array key');
     }
 

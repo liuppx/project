@@ -23,18 +23,6 @@ class MultiOwnerDepartmentTest extends TestCase
         // 测试这层不关心 hook 行为，直接清空 User 观察者避免触发。
         User::flushEventListeners();
 
-        // PHP 8 在加载 App\Module\Table\AbstractData 时会发 E_WARNING（__wakeup/__clone 私有），
-        // 被 Laravel HandleExceptions 升级为 ErrorException 中断 addDeputy 等流程。
-        // 通过在静默错误处理下提前 class_exists 触发一次加载，使后续路径不再触发。
-        if (!class_exists(\App\Module\Table\OnlineData::class, false)) {
-            $prev = set_error_handler(static function () { return true; });
-            try {
-                class_exists(\App\Module\Table\OnlineData::class);
-            } finally {
-                set_error_handler($prev);
-            }
-        }
-
         // saveDepartment 内部会触发 WebSocketDialog::pushMsg → Task::deliver → app('swoole')->task()，
         // 测试环境无 Swoole 运行时；绑定一个最小 stub 让 Task::deliver 安全降级，仅验证 DB 状态。
         // OnlineData::live 也会读取 swoole 的 onlineDataTable，提供一个 fake table（get 始终返回 0）。

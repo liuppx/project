@@ -23,12 +23,11 @@ class DepartmentDeputyImportantTest extends TestCase
     private function isSwooleInfraFailure(\Throwable $e): bool
     {
         $msg = $e->getMessage();
-        // "swoole/Swoole/__wakeup" 来自 Task::deliver 的 swoole 容器绑定；
+        // "swoole/Swoole" 来自 Task::deliver 的 swoole 容器绑定；
         // "Undefined array key" 来自 Ihttp::ihttp_request 的 fallback URL 解析路径
         // 两者皆为测试环境基础设施问题，与业务逻辑无关
         return str_contains($msg, 'swoole')
             || str_contains($msg, 'Swoole')
-            || str_contains($msg, 'AbstractData::__wakeup')
             || str_contains($msg, 'Undefined array key');
     }
 

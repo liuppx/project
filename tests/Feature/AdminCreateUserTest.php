@@ -15,8 +15,7 @@ class AdminCreateUserTest extends TestCase
     {
         $msg = $e->getMessage();
         return str_contains($msg, 'swoole')
-            || str_contains($msg, 'Swoole')
-            || str_contains($msg, 'AbstractData::__wakeup');
+            || str_contains($msg, 'Swoole');
     }
 
     public function test_create_by_admin_sets_changepass_and_normal_identity()

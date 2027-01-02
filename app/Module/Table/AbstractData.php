@@ -20,7 +20,6 @@ abstract class AbstractData
     }
 
     private function __clone() {}
-    private function __wakeup() {}
 
     protected function __construct()
     {
