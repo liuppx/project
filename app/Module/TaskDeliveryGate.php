@@ -377,6 +377,13 @@ class TaskDeliveryGate
         ];
     }
 
+    public const HISTORY_ACTIONS = [
+        '配置任务确认关卡' => 'submitted',
+        '更换方案确认人' => 'reassigned',
+        '记录任务关卡结论' => 'decision',
+        '任务变更后重新确认关卡' => 'invalidated',
+    ];
+
     /** Return an audit timeline without substituting current content into old decisions. */
     public static function history(ProjectTask $task, int $limit = 100): array
     {
@@ -384,7 +391,7 @@ class TaskDeliveryGate
         $logs = ProjectLog::whereTaskId($task->parent_id ?: $task->id)
             ->when($task->parent_id, fn ($query) => $query->where('record->subtask->id', (int) $task->id),
                 fn ($query) => $query->whereNull('record->subtask->id'))
-            ->whereIn('detail', ['配置任务确认关卡', '记录任务关卡结论', '任务变更后重新确认关卡', '更换方案确认人'])
+            ->whereIn('detail', array_keys(self::HISTORY_ACTIONS))
             ->orderByDesc('id')->limit(max(1, min(100, $limit)))->get();
         $history = $logs->map(function (ProjectLog $log): ?array {
             $record = $log->record ?: [];
@@ -392,12 +399,7 @@ class TaskDeliveryGate
             if (!array_key_exists($kind, self::KINDS)) {
                 return null;
             }
-            $action = match ($log->detail) {
-                '配置任务确认关卡' => 'submitted',
-                '更换方案确认人' => 'reassigned',
-                '记录任务关卡结论' => 'decision',
-                default => 'invalidated',
-            };
+            $action = self::HISTORY_ACTIONS[$log->detail];
             $gate = $action === 'invalidated' ? ($record['previous'] ?? []) : ($record['gate'] ?? []);
             $snapshot = is_array($gate['proposal_snapshot'] ?? null) ? $gate['proposal_snapshot'] : null;
             return [

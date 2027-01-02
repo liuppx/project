@@ -1,5 +1,10 @@
 <template>
     <section v-if="current || canSet || suggestion || review.waiting_reason || review.review_at" class="task-follow-up">
+        <div v-if="suggestion" class="suggestion">
+            <span>{{$L('下一步')}}</span>
+            <UserAvatar v-for="id in review.next_step.owner_ids" :key="id" :userid="id" :size="20" showName/>
+            <strong>{{suggestion}}</strong>
+        </div>
         <div v-if="current" class="follow-current">
             <header>
                 <strong>{{$L('待跟进')}}</strong>
@@ -10,15 +15,10 @@
             </header>
             <p v-if="current.stale" class="overdue">{{$L('任务版本已变化，请复核这条跟进。')}}</p>
             <dl>
-                <dt>{{$L('原因')}}</dt><dd>{{current.reason}}</dd>
-                <dt>{{$L('下一步')}}</dt><dd>{{current.next_action}}</dd>
+                <dt>{{current.needs_reassignment ? $L('原跟进事项') : $L('下一步')}}</dt><dd>{{current.next_action}}</dd>
                 <dt>{{$L('恢复条件')}}</dt><dd>{{current.resume_when}}</dd>
+                <dt>{{$L('原因')}}</dt><dd>{{current.reason}}</dd>
             </dl>
-        </div>
-        <div v-if="suggestion" class="suggestion">
-            <span>{{$L('下一步')}}</span>
-            <UserAvatar v-for="id in review.next_step.owner_ids" :key="id" :userid="id" :size="20" showName/>
-            <strong>{{suggestion}}</strong>
         </div>
         <p v-if="waitingReason && (!current || current.reason !== waitingReason)" class="waiting-reason">{{waitingReason}}</p>
         <time v-if="!current && review.review_at" :datetime="review.review_at">{{$L('复查时间')}} · {{localTime(review.review_at)}}</time>
@@ -93,12 +93,23 @@ export default {
             return this.review.waiting_reason;
         },
         suggestion() {
+            const step = this.review.next_step;
+            if (!step || (this.current && step.action !== 'reassign')) return '';
+            if (step.action === 'review') {
+                return {
+                    solution: this.$L('核对本轮方案和待确认事项，填写依据后通过或退回'),
+                    deployment: this.$L('核对目标提交和部署环境，确认是否允许部署'),
+                    acceptance: this.$L('对照验收条件和交付证据，确认是否通过验收'),
+                }[step.kind];
+            }
             return {
                 reassign: this.$L('跟进人已无法查看任务，请重新指派'),
                 reassign_reviewer: this.$L('请更换无法查看任务的确认人'),
                 submit_solution: this.$L('核对方案内容，选择确认人并发起评审'),
                 check_pause: this.$L('核对暂停原因，确认可以继续后再恢复'),
-                revise: this.$L('按退回意见补充依据后重新发起'),
+                revise: this.review.gates.solution?.status === 'rejected'
+                    ? this.$L('按退回意见修订方案，说明本轮改动后重新提交')
+                    : this.$L('按退回意见补充依据后重新发起'),
                 sync_github: this.$L('检查 GitHub 集成并重新核验'),
                 check_evidence: this.review.evidence.ci?.facts?.missing_count ? this.$L('核对当前提交是否已触发全部必需检查') : this.$L('检查失败报告并补充当前版本的证据'),
                 unblock: this.$L('明确阻塞原因、跟进人和恢复条件'),
@@ -107,7 +118,7 @@ export default {
                 verify_delivery: this.$L('核对当前提交尚未通过的必需证据'),
                 prepare_acceptance: this.$L('对照验收条件检查成果，确认后推进到待验收'),
                 check_waiting: this.$L('确认当前等待事项和复查时间'),
-            }[this.review.next_step?.action];
+            }[step.action];
         },
         canSet() { return !this.readonly && this.review.permissions.set_follow_up; },
         canResolve() { return !this.readonly && this.review.permissions.resolve_follow_up; },
@@ -175,7 +186,10 @@ export default {
 textarea.ivu-input { height: auto; resize: vertical; }
 .task-follow-up { margin: 8px 0; }
 .follow-current { padding: 8px 12px; border-left: 3px solid #d99018; background: rgba(217,144,24,.06); }
-.suggestion { margin: 6px 0; }
+.suggestion { margin: 6px 0; padding: 6px 10px; border-left: 3px solid #288565; background: rgba(40,133,101,.06); }
+.suggestion > span:first-child { color: #14664b; font-weight: 600; }
+.suggestion strong { min-width: 0; font-weight: 500; }
+body.dark-mode-reverse .suggestion > span:first-child { color: #70d1af; }
 .follow-actions, header, .suggestion { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
 .follow-actions { margin: 6px 0; }
 .follow-form .ivu-form-item { margin-bottom: 12px; }

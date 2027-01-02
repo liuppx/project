@@ -5,6 +5,34 @@ namespace App\Module;
 /** Measure only complete, consecutive intervals within the visible gate history. */
 final class TaskProposalTiming
 {
+    /** Each group is one task's newest-first history. Never pair different tasks or infer missing starts. */
+    public static function summarize(array $groups): array
+    {
+        $samples = ['review' => [], 'revision' => []];
+        $unpaired = 0;
+        foreach ($groups as $events) {
+            foreach (self::annotate($events) as $event) {
+                if (isset($event['wait'])) {
+                    $samples[$event['wait']['phase']][] = $event['wait']['seconds'];
+                } elseif ($event['kind'] === 'solution' && $event['action'] === 'decision') {
+                    $unpaired++;
+                }
+            }
+        }
+        $result = ['unpaired_decisions' => $unpaired];
+        foreach ($samples as $phase => $values) {
+            sort($values, SORT_NUMERIC);
+            $count = count($values);
+            $middle = intdiv($count, 2);
+            $result[$phase] = [
+                'count' => $count,
+                'median_seconds' => !$count ? null : ($count % 2 ? $values[$middle] : ($values[$middle - 1] + $values[$middle]) / 2),
+                'max_seconds' => $count ? $values[$count - 1] : null,
+            ];
+        }
+        return $result;
+    }
+
     public static function annotate(array $history): array
     {
         $start = $previous = null;

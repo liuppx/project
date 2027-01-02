@@ -5,9 +5,17 @@
                 <h2>{{$L('Agent 工作台')}}</h2>
                 <p>{{$L('查看自动化任务、待审核事项和待处理异常。')}}</p>
             </div>
-            <Button size="small" :loading="loading" @click="load()">{{$L('刷新')}}</Button>
+            <div class="workbench-actions">
+                <button v-if="waitsAvailable" type="button" class="waits-toggle"
+                        :aria-expanded="showWaits ? 'true' : 'false'" @click="showWaits = !showWaits">
+                    {{$L('评审用时')}} <Icon :type="showWaits ? 'ios-arrow-up' : 'ios-arrow-down'" aria-hidden="true"/>
+                </button>
+                <Button size="small" :loading="loading" @click="refresh">{{$L('刷新')}}</Button>
+            </div>
         </header>
         <Alert v-if="error" type="error">{{error}}</Alert>
+        <TaskSolutionWaits v-if="showWaits && waitsAvailable" :key="userId" ref="waits"
+                           :now="serverTime" @open="openReview"/>
         <RadioGroup class="workbench-tabs" v-if="total || filterTouched" v-model="filter" type="button" size="small" @on-change="markFilterSelected">
             <Radio label="review">{{$L('需要我审核')}}</Radio>
             <Radio label="running">{{$L('Agent 执行中')}}</Radio>
@@ -93,25 +101,28 @@
             <Button type="text" @click="selectedProject = Number(version.project_id); configVisible = true">{{version.configuration.name}} · #{{version.id}}</Button>
         </p>
         <Modal v-model="configVisible" :title="$L('项目目标与配置版本')" width="800" footer-hide>
-            <ProjectAutomation v-if="configVisible" :project-id="selectedProject" editable @on-update="load"/>
+            <ProjectAutomation v-if="configVisible" :project-id="selectedProject" editable @on-update="refresh"/>
         </Modal>
     </section>
 </template>
 <script>
 import ProjectAutomation from './ProjectAutomation.vue';
 import TaskReviewSummary from './TaskReviewSummary.vue';
+import TaskSolutionWaits from './TaskSolutionWaits.vue';
+import {solutionAction} from './solutionWaits.mjs';
 export default {
-    components: {ProjectAutomation, TaskReviewSummary},
+    components: {ProjectAutomation, TaskReviewSummary, TaskSolutionWaits},
     data() {
         return {
             items: [], versions: [], total: 0, page: 1, filter: 'auto', filterTouched: false,
             loading: false, reloadRequested: false, error: '', configVisible: false, selectedProject: 0,
             selectedTask: 0, reviewVisible: false, reviewLoading: false, reviewError: '', reviewSequence: 0,
             summary: null, serverTime: null, clockOffset: 0, solutionCounts: null,
+            waitsAvailable: false, showWaits: false,
         };
     },
     mounted() { this.startClock(); this.load(); },
-    activated() { this.startClock(); this.load(); },
+    activated() { this.startClock(); this.refresh(); },
     deactivated() { this.stopClock(); },
     beforeDestroy() { this.stopClock(); },
     computed: {
@@ -126,6 +137,7 @@ export default {
         userId(id) {
             this.reviewSequence++;
             this.summary = this.solutionCounts = null;
+            this.waitsAvailable = this.showWaits = false;
             this.reviewVisible = this.configVisible = this.filterTouched = false;
             this.filter = 'auto';
             this.items = [];
@@ -149,18 +161,7 @@ export default {
         },
         stopClock() { clearInterval(this.clock); },
         isMine(review) { return review.queue ? review.queue === 'mine' : review.owner_ids.includes(this.userId); },
-        solutionAction(review) {
-            const mine = this.isMine(review);
-            switch (review.action) {
-                case 'review': return mine ? this.$L('等你审核方案') : this.$L('等待审核方案');
-                case 'revise': return mine ? this.$L('请按意见修订方案') : this.$L('等待修订方案');
-                case 'submit_solution': return mine ? this.$L('请提交评审方案') : this.$L('等待提交方案');
-                case 'reassign_reviewer': return this.$L('需更换确认人');
-                case 'check_pause': return this.$L('请先核对暂停原因');
-                case 'unblock': return this.$L('请先解除阻塞');
-                default: return this.$L('方案评审');
-            }
-        },
+        solutionAction(review) { return solutionAction(review.action, this.isMine(review), this.$L); },
         riskName(risk) { return {low: this.$L('低风险'), medium: this.$L('中风险'), high: this.$L('高风险')}[risk] || risk; },
         evidenceName(kind) { return {pr: this.$L('PR 合并'), ci: 'CI', tester: 'Tester', deployment: this.$L('部署观察')}[kind] || kind; },
         reason(item) {
@@ -209,7 +210,11 @@ export default {
         },
         afterReview() {
             this.loadReview();
+            this.refresh();
+        },
+        refresh() {
             this.load(true);
+            this.$refs.waits?.load();
         },
         markFilterSelected() {
             this.filterTouched = true;
@@ -247,6 +252,8 @@ export default {
                 if (current()) {
                     this.items = data.items;
                     this.solutionCounts = data.solution_counts || null;
+                    this.waitsAvailable = data.solution_waits_available === true;
+                    if (!this.waitsAvailable) this.showWaits = false;
                     this.serverTime = Date.parse(data.server_time) || Date.now();
                     this.clockOffset = this.serverTime - Date.now();
                     this.versions = data.versions;
@@ -270,6 +277,11 @@ export default {
 .agent-workbench { box-sizing: border-box; width: 100%; margin: 24px auto 0; padding: 16px 12px 0; border-top: 1px solid rgba(128,128,128,.2); }
 header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 10px; }
 .workbench-heading { min-width: 0; }
+.workbench-actions, .waits-toggle { display: inline-flex; flex: none; gap: 6px; align-items: center; }
+.waits-toggle { background: transparent; border: 0; border-radius: 4px; padding: 5px 6px; color: inherit; font: inherit; font-size: 13px; cursor: pointer; }
+.waits-toggle:hover, .waits-toggle[aria-expanded="true"] { background: rgba(40,133,101,.10); color: #14664b; }
+.waits-toggle:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+body.dark-mode-reverse .waits-toggle { color: #70d1af; }
 h2 { font-size: 16px; line-height: 22px; }
 .workbench-heading p { margin: 3px 0 0; color: #656d78; font-size: 12px; line-height: 18px; }
 .workbench-empty { display: flex; align-items: center; gap: 4px; margin-top: 8px; color: #656d78; font-size: 13px; }
@@ -309,6 +321,8 @@ h3 { margin-top: 14px; font-size: 14px; }
 .summary-actions { justify-content: flex-end; border-top: 1px solid rgba(128,128,128,.2); padding-top: 12px; }
 @media (max-width: 540px) {
     .agent-workbench { padding: 12px 0 0; }
+    header { flex-wrap: wrap; gap: 6px; }
+    .workbench-actions .ivu-btn, .waits-toggle { min-height: 34px; }
     .workbench-tabs.ivu-radio-group { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
     .workbench-tabs .ivu-radio-wrapper { height: auto; min-height: 32px; padding: 4px; text-align: center; white-space: normal; border: 1px solid #c5c8ce; border-radius: 4px; }
     .workbench-tabs .ivu-radio-wrapper-checked { border-color: currentColor; }

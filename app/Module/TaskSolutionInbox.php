@@ -60,7 +60,7 @@ final class TaskSolutionInbox
             ->selectSub($visible, 'available')->selectSub($owned, 'owned');
 
         return DB::query()->fromSub(self::matchIndex($gates, 'candidate'), 'facts')
-            ->select(['task_id', 'available', 'owned', 'project_owner'])
+            ->select(['task_id', 'status', 'submitted', 'reviewer_id', 'available', 'owned', 'project_owner'])
             ->selectRaw("CASE WHEN status = 'rejected' THEN decided_at ELSE updated_at END AS since")
             ->selectRaw("CASE WHEN status = 'pending' AND submitted = 1 AND available = 1
                 THEN CASE WHEN reviewer_id = ? THEN 1 ELSE 0 END
@@ -71,6 +71,25 @@ final class TaskSolutionInbox
     {
         return $query->whereNotNull('solution.task_id')->where('paused', false)
             ->where(fn ($state) => $state->whereNull('flow.workflow_key')->orWhereNotIn('flow.workflow_key', self::CLOSED));
+    }
+
+    public static function oldestFirst(Builder $query): Builder
+    {
+        $since = DB::connection()->getQueryGrammar()->wrap('solution.since');
+        return $query->orderByRaw("CASE WHEN $since IS NULL THEN 1 ELSE 0 END")
+            ->orderBy('solution.since')->orderByDesc('project_task_automations.id');
+    }
+
+    public static function action(bool $paused, bool $available, ?string $state, bool $returned, bool $submitted): string
+    {
+        return match (true) {
+            $paused => 'check_pause',
+            !$available => 'reassign_reviewer',
+            $state === 'blocked' && ($returned || !$submitted) => 'unblock',
+            $returned => 'revise',
+            !$submitted => 'submit_solution',
+            default => 'review',
+        };
     }
 
     public static function counts(Builder $base): array

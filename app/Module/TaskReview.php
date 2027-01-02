@@ -66,7 +66,8 @@ class TaskReview
             $gates[$kind] = $gate + [
                 'can_approve' => $decide && !$blocker,
                 'can_reject' => $decide,
-                'needs_reassignment' => $pending && !$members->has($gate['reviewer_id']),
+                'needs_reassignment' => ($pending || ($open && $kind === 'solution' && $gate['status'] === 'rejected'))
+                    && !$members->has($gate['reviewer_id']),
                 'blocker' => $pending ? $blocker : null,
                 'waiting_since' => $pending && !$blocker && $row?->actionable ? $row->updated_at?->toISOString() : null,
             ];
@@ -111,6 +112,17 @@ class TaskReview
     {
         if ($followUp && !$followUp['needs_reassignment']) {
             return ['action' => $followUp['stale'] ? 'recheck_follow_up' : 'follow_up', 'owner_ids' => [$followUp['owner_id']]];
+        }
+        // A pending proposal can still be reviewed while delivery is blocked.
+        // Submission and revision, however, need the owner to clear the block first.
+        $solution = $gates['solution'] ?? null;
+        if (!$followUp && $solution && in_array($solution['status'], ['pending', 'rejected'], true)
+            && !in_array($state, TaskSolutionInbox::CLOSED, true)) {
+            $step = TaskSolutionInbox::action((bool) $record->paused, !$solution['needs_reassignment'],
+                $state, $solution['status'] === 'rejected', !empty($solution['proposal_snapshot']));
+            return $step === 'review'
+                ? ['action' => $step, 'kind' => 'solution', 'owner_ids' => [(int) $solution['reviewer_id']]]
+                : ['action' => $step, 'owner_ids' => self::ownerIds($task)];
         }
         $action = match (true) {
             (bool) $followUp => 'reassign',

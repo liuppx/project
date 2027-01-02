@@ -9,6 +9,7 @@
             <span>{{review.paused ? $L('已暂停') : $L('自动化已启用')}}</span>
             <span v-if="review.environment">{{$L('部署环境')}} · {{review.environment}}</span>
         </header>
+        <TaskFollowUp :review="review" :readonly="readonly" @on-update="$emit('on-update')"/>
         <p v-if="riskChanged && review.risk.reason">{{$L('风险调整依据')}} · {{review.risk.reason}}</p>
         <TaskDeliveryGates v-if="prioritizeSolution" :task="task" :review="review"
                            :readonly="readonly" @on-update="$emit('on-update')"/>
@@ -31,7 +32,6 @@
             {{$L('累计授权时间')}} · {{budget.usage.runtime_seconds == null ? $L('未知') : $L('(*) 秒', budget.usage.runtime_seconds)}}
             · {{$L('报告费用')}} {{cost}} · {{$L('未经账单核验')}}
         </p>
-        <TaskFollowUp :review="review" :readonly="readonly" @on-update="$emit('on-update')"/>
         <TaskDeliveryTarget v-if="review.next_step?.action === 'link_target' && review.permissions.manage && review.report"
                             :key="[review.task_id, review.revision, review.report.run_id].join('-')"
                             :review="review" :readonly="readonly" @on-update="$emit('on-update')"/>

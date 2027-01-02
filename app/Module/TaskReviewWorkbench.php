@@ -18,14 +18,17 @@ class TaskReviewWorkbench
 {
     private const PAGE_SIZE = 50;
 
+    /** The optional overview uses the same visible tasks as the unfiltered workbench. */
+    public static function solutionWaits(int $userId, int $projectId): array
+    {
+        return TaskSolutionWaits::overview(self::scope($userId, $projectId), $projectId, now());
+    }
+
     public static function page(int $userId, int $projectId, string $filter, int $page): array
     {
         $queue = TaskSolutionInbox::FILTERS[$filter] ?? null;
         if (!$queue && !in_array($filter, ['auto', 'review', 'running', 'waiting', 'all'], true)) {
             throw new ApiException('参数错误');
-        }
-        if ($projectId) {
-            Project::userProject($projectId);
         }
         $base = self::scope($userId, $projectId);
         $counts = TaskSolutionInbox::counts($base);
@@ -93,7 +96,8 @@ class TaskReviewWorkbench
             ];
         });
         return ['versions' => ProjectAutomation::pendingReviews($userId, $projectId), 'items' => $items->filter()->values(),
-            'solution_counts' => $counts, 'total' => $total, 'page' => $page, 'last_page' => $lastPage,
+            'solution_counts' => $counts, 'solution_waits_available' => true,
+            'total' => $total, 'page' => $page, 'last_page' => $lastPage,
             'filter' => $filter, 'server_time' => $now->toISOString()];
     }
 
@@ -106,14 +110,8 @@ class TaskReviewWorkbench
         }
         $snapshot = $gate['proposal_snapshot'] ?? null;
         $returned = $gate['status'] === 'rejected';
-        $action = match (true) {
-            $record->paused => 'check_pause',
-            !$record->solution_available => 'reassign_reviewer',
-            $record->workflow_key === 'blocked' && ($returned || !$snapshot) => 'unblock',
-            $returned => 'revise',
-            !$snapshot => 'submit_solution',
-            default => 'review',
-        };
+        $action = TaskSolutionInbox::action((bool) $record->paused, (bool) $record->solution_available,
+            $record->workflow_key, $returned, (bool) $snapshot);
         $active = !$record->paused;
         $since = $record->solution_since ? Carbon::parse($record->solution_since) : null;
         return [
@@ -160,6 +158,9 @@ class TaskReviewWorkbench
 
     private static function scope(int $userId, int $projectId): Builder
     {
+        if ($projectId) {
+            Project::userProject($projectId);
+        }
         // One aggregate row per task, even when multiple gates are assigned to the same reviewer.
         $assigned = DB::table('project_task_delivery_gates')->select('task_id')
             ->selectRaw('MIN(updated_at) as since')->where('reviewer_id', $userId)->where('actionable', true)
@@ -277,9 +278,7 @@ class TaskReviewWorkbench
         $query->addSelect(['solution.available as solution_available', 'solution.mine as solution_mine', 'solution.since as solution_since']);
         $query->selectSub(self::staleTasks()->whereColumn('linked.task_id', 'project_task_automations.task_id'), 'verification_stale');
         if (isset(TaskSolutionInbox::FILTERS[$filter])) {
-            return $query->addSelect('solution.since as waiting_since')
-                ->orderByRaw('CASE WHEN ' . $grammar->wrap('solution.since') . ' IS NULL THEN 1 ELSE 0 END')
-                ->orderBy('solution.since')->orderByDesc('project_task_automations.id');
+            return TaskSolutionInbox::oldestFirst($query->addSelect('solution.since as waiting_since'));
         }
         $columns = $filter === 'review' ? ['assigned.since'] : ['follow_up_started_at', 'returned.since', 'run.finished_at', 'run.updated_at', 'project_task_automations.updated_at'];
         if ($filter === 'all') {

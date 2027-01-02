@@ -48,6 +48,87 @@ class TaskReviewTest extends TestCase
         return (new TaskAutomationController)->workbench()['data'];
     }
 
+    private function waits(int $user = 2, int $project = 0): array
+    {
+        RequestContext::save('auth', User::fillInstance(['userid' => $user]));
+        request()->replace(['view' => 'solution_waits', 'project_id' => $project]);
+        return (new TaskAutomationController)->workbench()['data'];
+    }
+
+    public function test_waits_separate_current_handoffs_from_closed_rounds_without_copying_materials(): void
+    {
+        $this->freezeSecond();
+        $task = $this->task();
+        $empty = $this->waits();
+        $this->assertSame('solution_waits', $empty['view']);
+        $this->assertSame(0, $empty['history']['events']);
+        $this->assertSame(['count' => 0, 'median_seconds' => null, 'max_seconds' => null], $empty['history']['review']);
+        $page = $this->workbench(2, 'all');
+        $this->assertTrue($page['solution_waits_available']);
+        $this->assertArrayNotHasKey('history', $page);
+        TaskDeliveryGate::configure($task, 2, 'solution', 3, 0);
+        $this->travel(5)->minutes();
+        TaskDeliveryGate::configure($task, 2, 'solution', 1, 1);
+        $this->travel(1)->minute();
+        $pending = $this->waits(2, 1);
+        $this->assertSame(1, $pending['project_id']);
+        $this->assertSame(60, $pending['queues']['others']['oldest']['waiting_seconds']);
+        $this->assertSame([1], $pending['queues']['others']['oldest']['owner_ids']);
+        $this->assertSame('review', $pending['queues']['others']['oldest']['action']);
+        $this->assertSame(0, $pending['history']['unpaired_decisions']);
+        $this->assertSame(0, $this->waits(3)['history']['events']);
+        TaskDeliveryGate::decide($task, 1, 'solution', 2, 'rejected', 'sensitive return reason');
+        $this->travel(17)->seconds();
+        $returned = $this->waits();
+        $this->assertSame(360, $returned['history']['review']['median_seconds']);
+        $this->assertSame(17, $returned['queues']['mine']['oldest']['waiting_seconds']);
+        $this->assertSame('revise', $returned['queues']['mine']['oldest']['action']);
+        $this->assertSame([2], $returned['queues']['mine']['oldest']['owner_ids']);
+        TaskDeliveryGate::configure($task, 2, 'solution', 1, 3);
+        $this->travel(1)->second();
+        TaskDeliveryGate::decide($task, 1, 'solution', 4, 'approved', 'sensitive approval');
+        $approved = $this->waits();
+        $this->assertSame(['total' => 0, 'unknown' => 0, 'oldest' => null], $approved['queues']['mine']);
+        $this->assertSame(5, $approved['history']['events']);
+        $this->assertSame(1, $approved['history']['tasks']);
+        $this->assertSame(['count' => 2, 'median_seconds' => 180.5, 'max_seconds' => 360], $approved['history']['review']);
+        $this->assertSame(['count' => 1, 'median_seconds' => 17, 'max_seconds' => 17], $approved['history']['revision']);
+        foreach (['sensitive', 'proposal_snapshot', 'evidence', 'sha256', 'delivery_gates'] as $field) {
+            $this->assertStringNotContainsString($field, json_encode([$approved, $returned, $pending]));
+        }
+        DB::table('project_tasks')->where('id', 1)->update(['complete_at' => now()]);
+        $this->assertSame(0, $this->waits()['history']['events']);
+    }
+
+    public function test_waits_authorize_subtask_events_independently_and_bound_the_history_window(): void
+    {
+        $this->freezeSecond();
+        $parent = $this->task();
+        TaskDeliveryGate::configure($parent, 2, 'solution', 2, 0);
+        DB::table('project_tasks')->insert(['id' => 2, 'parent_id' => 1, 'visibility' => 3]);
+        DB::table('project_task_users')->insert(['task_id' => 2, 'userid' => 3]);
+        $child = ProjectTask::findOrFail(2);
+        TaskAutomation::initialize($child);
+        TaskDeliveryGate::configure($child, 3, 'solution', 3, 0);
+        TaskDeliveryGate::decide($child, 3, 'solution', 1, 'approved', 'child only');
+        $this->assertSame(1, $this->waits(2)['history']['events']);
+        $this->assertSame(0, $this->waits(2)['history']['review']['count']);
+        $history = $this->waits(3)['history'];
+        $this->assertSame(2, $history['events']);
+        $this->assertSame(0, $history['review']['median_seconds']);
+        $this->assertFalse($history['truncated']);
+        $entry = ['project_id' => 1, 'task_id' => 1, 'userid' => 2, 'detail' => '记录任务关卡结论',
+            'record' => json_encode(['gate_kind' => 'solution', 'gate' => ['status' => 'approved']])];
+        DB::table('project_logs')->insert(array_fill(0, 200, $entry));
+        DB::table('project_logs')->insert(array_replace($entry, ['record' => 'bad json']));
+        $bounded = $this->waits(2)['history'];
+        $this->assertTrue($bounded['truncated']);
+        $this->assertSame(200, $bounded['events']);
+        $this->assertSame(200, $bounded['unpaired_decisions']);
+        $this->assertNull($bounded['review']['max_seconds']);
+        $this->assertSame($history, $this->waits(3)['history']);
+    }
+
     private function followUp(): array
     {
         return ['action' => 'set', 'owner_id' => 3, 'reason' => '等待测试环境', 'next_action' => '核验部署',
@@ -182,6 +263,8 @@ class TaskReviewTest extends TestCase
         $this->assertSame('others', $this->workbench(2, 'solution_others')['items'][0]['solution_review']['queue']);
         DB::table('project_tasks')->where('id', 1)->update(['visibility' => 3]);
         $this->assertSame(0, $this->workbench(3, 'all')['total']);
+        $this->assertSame(0, $this->waits(3)['history']['events']);
+        $this->assertSame('reassign_reviewer', $this->waits(2)['queues']['mine']['oldest']['action']);
         $this->assertSame(['mine' => 0, 'others' => 0], $this->workbench(3, 'solution_mine')['solution_counts']);
         $this->assertSame(['mine' => 1, 'others' => 0], $this->workbench(2, 'solution_others')['solution_counts']);
         $unavailable = $this->workbench(2, 'waiting')['items'][0];
@@ -259,6 +342,27 @@ class TaskReviewTest extends TestCase
         $this->assertSame(1, $this->workbench()['total']);
     }
 
+    public function test_next_step_matches_the_proposal_handler_until_a_person_arranges_follow_up(): void
+    {
+        $task = $this->task();
+        TaskDeliveryGate::configure($task, 2, 'solution', 3, 0);
+        DB::table('project_flow_items')->where('id', 1)->update(['workflow_key' => 'blocked']);
+        $step = fn () => TaskReview::summary($task->fresh(), TaskAutomation::current($task), 2)['next_step'];
+        $this->assertSame(['action' => 'review', 'kind' => 'solution', 'owner_ids' => [3]], $step());
+        TaskDeliveryGate::decide($task, 3, 'solution', 1, 'rejected', '需要补充依据');
+        $this->assertSame(['action' => 'unblock', 'owner_ids' => [2]], $step());
+        $this->assertSame('unblock', $this->waits()['queues']['mine']['oldest']['action']);
+        DB::table('project_flow_items')->where('id', 1)->update(['workflow_key' => 'triage']);
+        $this->assertSame(['action' => 'revise', 'owner_ids' => [2]], $step());
+        TaskFollowUp::change($task, 2, 1, 0, $this->followUp());
+        $this->assertSame(['action' => 'follow_up', 'owner_ids' => [3]], $step());
+        DB::table('project_users')->where('userid', 3)->delete();
+        $this->assertSame(['action' => 'reassign', 'owner_ids' => [2]], $step());
+        TaskFollowUp::change($task, 2, 1, 1, ['action' => 'resolve', 'result' => '完成复查']);
+        $this->assertSame(['action' => 'reassign_reviewer', 'owner_ids' => [2]], $step());
+        $this->assertSame('reassign_reviewer', $this->waits()['queues']['mine']['oldest']['action']);
+    }
+
     public function test_solution_queue_tracks_active_owners_fallback_and_pause_without_broadening_read_access(): void
     {
         $task = $this->task();
@@ -302,6 +406,7 @@ class TaskReviewTest extends TestCase
         $gate->update(['updated_at' => now()->addDay()]);
         $this->assertSame(0, $this->workbench(3, 'solution_mine')['items'][0]['solution_review']['waiting_seconds']);
         $gate->update(['updated_at' => null]);
+        $this->assertSame(['total' => 1, 'unknown' => 1, 'oldest' => null], $this->waits(2)['queues']['others']);
         $this->assertNull($this->workbench(2, 'solution_others')['items'][0]['solution_review']['waiting_seconds']);
         $gate->update(['revision' => 2]);
         $this->assertSame(0, $this->workbench(3, 'solution_mine')['total']);
@@ -329,6 +434,9 @@ class TaskReviewTest extends TestCase
         $this->assertSame(['mine' => 1, 'others' => 1], $this->workbench(2, 'review')['solution_counts']);
         $this->assertSame(['mine' => 1, 'others' => 0], $this->workbench(2, 'all', 1, 1)['solution_counts']);
         $second = $this->workbench(2, 'solution_others', 1, 2);
+        $this->assertSame(2, $this->waits(2)['history']['tasks']);
+        $this->assertSame(1, $this->waits(2, 2)['history']['tasks']);
+        $this->assertSame(2, $this->waits(2, 2)['queues']['others']['oldest']['task_id']);
         $this->assertSame(['mine' => 0, 'others' => 1], $second['solution_counts']);
         $this->assertSame([2], $second['items']->pluck('task.id')->all());
         DB::table('projects')->where('id', 1)->update(['archived_at' => now()]);
@@ -336,6 +444,8 @@ class TaskReviewTest extends TestCase
         DB::table('project_users')->where('project_id', 2)->where('userid', 2)->delete();
         $this->assertSame(['mine' => 0, 'others' => 0], $this->workbench(2, 'all')['solution_counts']);
         $this->denied(fn () => $this->workbench(2, 'solution_others', 1, 2), '不在成员列表');
+        $this->denied(fn () => $this->waits(2, 2), '不在成员列表');
+        $this->assertSame(0, $this->waits(2)['history']['events']);
     }
 
     public function test_follow_up_is_versioned_and_resolution_never_resumes_a_task(): void
@@ -424,6 +534,14 @@ class TaskReviewTest extends TestCase
         $other = $this->workbench(2, 'solution_others', 2);
         $this->assertSame(1, $other['page']);
         $this->assertSame([52], $other['items']->pluck('task.id')->all());
+        DB::enableQueryLog();
+        $overview = $this->waits(2);
+        $this->assertLessThanOrEqual(6, count(DB::getQueryLog()));
+        DB::disableQueryLog();
+        $this->assertSame(51, $overview['queues']['mine']['total']);
+        $this->assertSame(52, $overview['history']['tasks']);
+        $this->assertSame(1, $overview['queues']['mine']['oldest']['task_id']);
+        $this->assertSame(52, $overview['queues']['others']['oldest']['task_id']);
     }
 
     public function test_deployment_requires_a_target_and_decision_history_binds_the_task_revision(): void
@@ -483,6 +601,7 @@ class TaskReviewTest extends TestCase
         request()->attributes->set('automation_token', AutomationToken::fillInstance(['id' => 8, 'userid' => 2, 'project_ids' => [1]]));
         $this->denied(fn () => TaskFollowUp::change($task, 2, 1, 1, $this->followUp()), '人工跟进');
         $this->denied(fn () => (new TaskAutomationController)->workbench(), '请指定项目');
+        $this->denied(fn () => $this->waits(), '请指定项目');
         $this->assertSame(1, ProjectLifecycleEvent::where('kind', 'followup.set')->count());
     }
 
