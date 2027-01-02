@@ -80,7 +80,7 @@
                 </div>
                 <div v-if="item.follow_up" class="follow-note">
                     <UserAvatar :userid="item.follow_up.owner_id" :size="20" showName/>
-                    <span v-if="item.follow_up.stale" class="attention">{{$L('需复核')}}</span>
+                    <span v-if="item.follow_up.stale || item.follow_up.proposal_changed" class="attention">{{$L('需复核')}}</span>
                     <p>{{item.follow_up.next_action}}</p>
                 </div>
                 <p v-else-if="reason(item)">{{reason(item)}}</p>

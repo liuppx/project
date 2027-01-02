@@ -99,7 +99,7 @@ class TaskReviewWorkbench
                     && empty($task->delivery_gates['solution']['proposal_snapshot']),
                 'reviews' => $indexed->where('status', 'pending')->pluck('kind')->values()->all(),
                 'rejected' => $indexed->where('status', 'rejected')->pluck('kind')->values()->all(),
-                'state' => $state, 'follow_up' => TaskFollowUp::describe($record), 'failed_evidence' => $record->failed_evidence,
+                'state' => $state, 'follow_up' => TaskFollowUp::describe($record, $task), 'failed_evidence' => $record->failed_evidence,
                 'missing_check_count' => $record->missing_check_count === null ? null : (int) $record->missing_check_count,
                 'reviewer_left' => (bool) $record->reviewer_left,
                 'review_at' => $due?->toISOString(), 'overdue' => $due && $due->lte(now()),

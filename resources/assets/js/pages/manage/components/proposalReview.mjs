@@ -15,6 +15,32 @@ export function canRequestResponses(decision) {
         && snapshot.itemized_feedback_available === true && proposalReady(snapshot);
 }
 
+// Build an editable draft from the displayed decision. Keep its revision fixed while the form is open.
+export function returnedFollowUp(review, $L) {
+    const gate = review.gates?.solution;
+    const step = review.next_step;
+    if (!review.permissions?.set_follow_up || review.follow_up || review.paused || !step
+        || !['revise', 'unblock'].includes(step.action) || gate?.can_link_follow_up !== true
+        || gate.status !== 'rejected' || gate.proposal_mode !== 'structured'
+        || !Number.isSafeInteger(gate.proposal_id) || gate.proposal_id < 1
+        || !Number.isSafeInteger(gate.revision) || gate.revision < 1
+        || typeof gate.evidence !== 'string' || !gate.evidence.trim() || !gate.proposal_version) return null;
+
+    const blocked = step.action === 'unblock';
+    const count = gate.revision_request?.count;
+    const long = gate.evidence.length > 500;
+    return {
+        reference: {proposal_id: gate.proposal_id, gate_revision: gate.revision},
+        version: gate.proposal_version.slice(0, 12),
+        evidence: long ? gate.evidence : '',
+        owner: step.owner_ids?.length === 1 ? step.owner_ids[0] : null,
+        reason: long ? '' : gate.evidence,
+        next_action: blocked ? $L('先排除阻塞，再按退回意见修订方案')
+            : count ? $L('逐项回应 (*) 条退回意见，说明处理结果和依据', count) : $L('按退回意见修订方案并说明改动'),
+        resume_when: blocked ? $L('阻塞已解除，修订方案已提交复审') : $L('修订方案已提交复审'),
+    };
+}
+
 // Match the API's non-empty lines and count Unicode code points, including supplementary characters.
 export function feedbackLines(evidence) {
     const lines = evidence.split(/\r\n?|\n/).map(line => line.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '')).filter(Boolean);

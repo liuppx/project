@@ -14,6 +14,10 @@
                 </time>
             </header>
             <p v-if="current.stale" class="overdue">{{$L('任务版本已变化，请复核这条跟进。')}}</p>
+            <p v-if="current.returned_proposal" class="return-source">
+                {{$L('跟进来源')}} · {{$L('退回的方案')}} {{current.returned_proposal.proposal_version.slice(0, 12)}}
+            </p>
+            <p v-if="current.proposal_changed" class="overdue">{{$L('方案已更新，请核对原跟进是否仍需处理。')}}</p>
             <dl>
                 <dt>{{current.needs_reassignment ? $L('原跟进事项') : $L('下一步')}}</dt><dd>{{current.next_action}}</dd>
                 <dt>{{$L('恢复条件')}}</dt><dd>{{current.resume_when}}</dd>
@@ -24,12 +28,20 @@
         <time v-if="!current && review.review_at" :datetime="review.review_at">{{$L('复查时间')}} · {{localTime(review.review_at)}}</time>
         <div v-if="canResolve || canSet" class="follow-actions">
             <Button v-if="canResolve" size="small" @click="open('resolve')">{{$L('记录处理结果')}}</Button>
-            <Button v-if="canSet" size="small" type="text" @click="open('set')">{{current ? $L('编辑跟进') : $L('安排跟进')}}</Button>
+            <Button v-if="returnDraft" size="small" @click="open('set', returnDraft)">{{$L('跟进退回意见')}}</Button>
+            <Button v-if="canSet" size="small" type="text" @click="open('set')">{{current ? $L('编辑跟进') : returnDraft ? $L('其他跟进') : $L('安排跟进')}}</Button>
         </div>
         <div>
-            <Modal v-model="visible" :title="form.action === 'resolve' ? $L('记录处理结果') : $L('安排跟进')" :mask-closable="false" :closable="!saving">
+            <Modal v-model="visible" :title="form.action === 'resolve' ? $L('记录处理结果') : source ? $L('跟进退回意见') : $L('安排跟进')" :mask-closable="false" :closable="!saving">
                 <Form class="follow-form" label-position="top" @submit.native.prevent>
                     <template v-if="form.action === 'set'">
+                        <div v-if="source" class="return-preview">
+                            <strong>{{$L('退回的方案')}} {{source.version}}</strong>
+                            <details v-if="source.evidence">
+                                <summary>{{$L('意见超过 500 字，展开查看原文后填写摘要')}}</summary>
+                                <p>{{source.evidence}}</p>
+                            </details>
+                        </div>
                         <FormItem :label="$L('跟进人')">
                             <div class="follow-actions">
                                 <UserSelect ref="owner" v-model="owners" :multiple-max="1" :project-id="review.project_id" avatar-name :add-icon="false"/>
@@ -74,6 +86,7 @@
 <script>
 import {mapState} from 'vuex';
 import UserSelect from '../../../components/UserSelect.vue';
+import {returnedFollowUp} from './proposalReview.mjs';
 
 export default {
     name: 'TaskFollowUp',
@@ -81,7 +94,7 @@ export default {
     props: {review: {type: Object, required: true}, readonly: Boolean},
     data() {
         return {
-            visible: false, saving: false, error: '', version: null, revision: null,
+            visible: false, saving: false, error: '', version: null, revision: null, source: null,
             owners: [], reviewTime: '', form: {action: 'set', reason: '', next_action: '', resume_when: '', result: ''},
         };
     },
@@ -121,6 +134,7 @@ export default {
             }[step.action];
         },
         canSet() { return !this.readonly && this.review.permissions.set_follow_up; },
+        returnDraft() { return this.canSet ? returnedFollowUp(this.review, this.$L) : null; },
         canResolve() { return !this.readonly && this.review.permissions.resolve_follow_up; },
         validTime() { return new Date(this.reviewTime).getTime() > Date.now(); },
         valid() {
@@ -132,17 +146,19 @@ export default {
     watch: {'review.task_id'() { this.visible = false; }},
     methods: {
         localTime(value) { return $A.newDateString(new Date(value), 'YYYY-MM-DD HH:mm'); },
-        open(action) {
+        open(action, source = null) {
             const active = this.current;
+            this.source = source;
             this.version = this.review.follow_up_version;
             this.revision = this.review.revision;
             this.error = '';
-            this.owners = [active?.owner_id || this.userId];
+            this.owners = source ? (source.owner ? [source.owner] : []) : [active?.owner_id || this.userId];
             const due = new Date(this.review.review_at || Date.now() + 3600000);
             this.reviewTime = new Date(due.getTime() - due.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
             this.form = action === 'resolve' ? {action, result: ''} : {
-                action, reason: active?.reason || (this.review.waiting_reason || '').slice(0, 500),
-                next_action: active?.next_action || '', resume_when: active?.resume_when || '',
+                action, reason: active?.reason || source?.reason || (this.review.waiting_reason || '').slice(0, 500),
+                next_action: active?.next_action || source?.next_action || '',
+                resume_when: active?.resume_when || source?.resume_when || '',
             };
             this.visible = true;
         },
@@ -159,6 +175,7 @@ export default {
             const taskId = this.review.task_id;
             const change = {...this.form};
             if (change.action === 'set') {
+                if (this.source) change.returned_proposal = this.source.reference;
                 change.owner_id = Number(this.owners[0]);
                 change.review_at = new Date(this.reviewTime).toISOString();
             }
@@ -193,6 +210,10 @@ body.dark-mode-reverse .suggestion > span:first-child { color: #70d1af; }
 .follow-actions, header, .suggestion { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
 .follow-actions { margin: 6px 0; }
 .follow-form .ivu-form-item { margin-bottom: 12px; }
+.return-source { font-size: 13px; margin: 6px 0; }
+.return-preview { padding: 8px 10px; margin-bottom: 12px; border-left: 3px solid #d99018; background: rgba(217,144,24,.06); }
+.return-preview summary { cursor: pointer; margin-top: 5px; }
+.return-preview p { max-height: 150px; overflow: auto; margin-top: 4px; }
 .follow-form p, dd, .waiting-reason { overflow-wrap: anywhere; white-space: pre-wrap; }
 dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 3px 12px; margin: 6px 0; }
 dd { margin: 0; }

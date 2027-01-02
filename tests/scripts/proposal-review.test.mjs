@@ -1,7 +1,33 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {canRequestResponses, decisionEvidence, feedbackLines, hasSolutionReference, matchesProposal, previousReview, proposalChanges, proposalLines, proposalReady, proposalSummary, proposalText, proposalWaitLabel, solutionReference}
+import {canRequestResponses, decisionEvidence, feedbackLines, hasSolutionReference, matchesProposal, previousReview, proposalChanges, proposalLines, proposalReady, proposalSummary, proposalText, proposalWaitLabel, returnedFollowUp, solutionReference}
     from '../../resources/assets/js/pages/manage/components/proposalReview.mjs';
+
+test('a returned proposal drafts an editable follow-up from this gate, never another task or an active follow-up', () => {
+    const solution = {status: 'rejected', proposal_mode: 'structured', proposal_id: 24, revision: 6,
+        proposal_version: '1234567890abcdef', can_link_follow_up: true, evidence: '补充回滚\n明确范围',
+        revision_request: {decision_revision: 5, count: 2}};
+    const review = {gates: {solution}, permissions: {set_follow_up: true}, next_step: {action: 'revise', owner_ids: [9]}};
+    const get = (overrides = {}) => returnedFollowUp({...review, ...overrides}, (label, n) => label.replace('(*)', n));
+    const draft = get();
+    assert.deepEqual(draft.reference, {proposal_id: 24, gate_revision: 6});
+    assert.equal(draft.owner, 9);
+    assert.equal(draft.reason, solution.evidence);
+    assert.equal(draft.next_action, '逐项回应 2 条退回意见，说明处理结果和依据');
+    for (const overrides of [{permissions: {}}, {paused: true}, {follow_up: {}}, {gates: {}}, {next_step: null},
+        {next_step: {action: 'reassign_reviewer'}}, ...[{status: 'pending'}, {revision: 0}, {can_link_follow_up: undefined},
+            {proposal_mode: 'legacy'}, {evidence: ''}].map(changes => ({gates: {solution: {...solution, ...changes}}}))]) {
+        assert.equal(get(overrides), null);
+    }
+    const blocked = get({next_step: {action: 'unblock', owner_ids: [8, 9]}});
+    assert.equal(blocked.owner, null);
+    assert.match(blocked.next_action, /先排除阻塞/);
+    solution.evidence = '测'.repeat(501);
+    solution.revision++;
+    assert.equal(draft.reference.gate_revision, 6);
+    assert.equal(get().evidence, solution.evidence);
+    assert.equal(get().reason, '');
+});
 
 test('only a structured rejection with explicit server support offers itemized feedback', () => {
     const proposalSnapshot = {source: 'structured', document: {}, itemized_feedback_available: true};

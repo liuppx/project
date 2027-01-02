@@ -13,6 +13,7 @@ use App\Models\ProjectTaskProposal;
 use App\Models\User;
 use App\Module\TaskAutomation;
 use App\Module\TaskDeliveryGate;
+use App\Module\TaskFollowUp;
 use App\Module\TaskProposal;
 use App\Module\TaskProposalDocument;
 use App\Module\TaskReview;
@@ -361,6 +362,71 @@ class TaskProposalTest extends TestCase
         TaskAutomation::initialize($task);
         $record = TaskAutomation::plan($task, ['risk_level' => 'high', 'reason' => '需要审核方案'], 1);
         return [$task, $record];
+    }
+
+    public function test_follow_up_is_bound_to_a_returned_proposal_and_never_retargets_on_resubmission(): void
+    {
+        [$task, $record] = $this->managedTask();
+        $revision = (int) $record->revision;
+        $doc = $this->document();
+        $doc['task_binding']['revision'] = $revision;
+        $doc['task_binding']['repository'] = 'org/app';
+        $this->identity(2, []);
+        $one = $this->submit($doc, 1)['gate'];
+        $review = fn (int $id) => TaskReview::summary($task->fresh(), $record->fresh(), $id);
+        $input = ['action' => 'set', 'owner_id' => 2, 'reason' => '给出停止条件', 'next_action' => '补充条件',
+            'resume_when' => '新方案已重提', 'review_at' => now()->addHour()->toIso8601String(),
+            'returned_proposal' => ['proposal_id' => $one['proposal_id'], 'gate_revision' => 3]];
+        $set = fn (array $change, int $version = 0) => TaskFollowUp::change($task, 1, $revision, $version, $change);
+        $this->identity(1);
+        $this->assertArrayNotHasKey('can_link_follow_up', $review(1)['gates']['solution']);
+        $this->denied(fn () => $set($input), '退回的方案');
+        TaskDeliveryGate::decide($task, 1, 'solution', 2, 'rejected', '给出停止条件', $one['proposal_id'], $one['proposal_sha256']);
+        $this->assertTrue($review(1)['gates']['solution']['can_link_follow_up']);
+        $this->assertArrayNotHasKey('can_link_follow_up', $review(3)['gates']['solution']);
+        foreach ([null, [], ['proposal_id' => $one['proposal_id'], 'gate_revision' => '3'],
+            ['proposal_id' => 999, 'gate_revision' => 3], $input['returned_proposal'] + ['extra' => true]] as $ref) {
+            $this->denied(fn () => $set(['returned_proposal' => $ref] + $input), '退回的方案');
+        }
+        $record->paused = true;
+        $record->save();
+        $this->assertArrayNotHasKey('can_link_follow_up', $review(1)['gates']['solution']);
+        $this->denied(fn () => $set($input), '退回的方案');
+        $record->paused = false;
+        $record->save();
+        $this->assertSame(0, $record->fresh()->follow_up_version);
+        $saved = $set($input);
+        $source = $input['returned_proposal'] + ['proposal_version' => $one['proposal_version']];
+        $this->assertSame($source, $saved['follow_up']['returned_proposal']);
+        $this->assertFalse($saved['follow_up']['proposal_changed']);
+        $this->assertArrayNotHasKey('can_link_follow_up', $review(1)['gates']['solution']);
+        $this->denied(fn () => $set($input, 1), '退回的方案');
+        $preview = TaskDeliveryGate::preview($task->fresh(), 1);
+        TaskDeliveryGate::configure($task, 1, 'solution', 3, 3, $preview['preview_id']);
+        $this->assertFalse($review(2)['follow_up']['proposal_changed']);
+        $this->identity(2, []);
+        $this->denied(fn () => TaskFollowUp::change($task, 2, $revision, 1, $input), '人工跟进');
+        $doc['revision_note'] = '已补充条件';
+        $two = $this->submit($doc, 4)['gate'];
+        $this->assertSame('pending', $two['status']);
+        $this->assertSame('recheck_follow_up', $review(2)['next_step']['action']);
+        $this->assertTrue($review(2)['follow_up']['proposal_changed']);
+        $this->assertFalse($review(2)['follow_up']['stale']);
+        $this->assertTrue(TaskReviewWorkbench::page(2, 1, 'waiting', 1)['items'][0]['follow_up']['proposal_changed']);
+        $this->identity(1);
+        $edit = $input;
+        unset($edit['returned_proposal']);
+        $edit['owner_id'] = 1;
+        $this->assertSame($source, $set($edit, 1)['follow_up']['returned_proposal']);
+        TaskFollowUp::change($task, 1, $revision, 2, ['action' => 'resolve', 'result' => '已重新提交，等确认人复审']);
+        $this->assertNull($review(1)['follow_up']);
+        $this->assertSame('review', $review(1)['next_step']['action']);
+        $this->denied(fn () => $set($input, 3), '退回的方案');
+        TaskDeliveryGate::decide($task, 1, 'solution', 5, 'rejected', '还需说明范围', $two['proposal_id'], $two['proposal_sha256']);
+        $this->denied(fn () => $set($input, 3), '退回的方案');
+        $this->assertSame(3, $record->fresh()->follow_up_version);
+        $input['returned_proposal'] = ['proposal_id' => $two['proposal_id'], 'gate_revision' => 6];
+        $this->assertSame($two['proposal_id'], $set($input, 3)['follow_up']['returned_proposal']['proposal_id']);
     }
 
     public function test_managed_task_checks_pause_revision_and_repository_and_activates_the_reviewer_inbox(): void

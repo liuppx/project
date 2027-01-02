@@ -79,11 +79,15 @@ class TaskReview
             'expired' => in_array($run->status, TaskExecutionBudget::ACTIVE, true) && $run->expires_at->lte(now()),
         ] : null;
         $waiting = $record->paused || $record->next_review_at;
-        $followUp = TaskFollowUp::describe($record);
+        $followUp = TaskFollowUp::describe($record, $task);
         if ($followUp) {
             $followUp['needs_reassignment'] = !$members->has($followUp['owner_id']);
         }
         $next = $open ? self::nextStep($task, $record, $followUp, $state, $gates, $assessment, $report) : null;
+        $permissions = TaskFollowUp::permissions($record, $userId, $manager, $open && $role);
+        if ($permissions['set_follow_up'] && TaskFollowUp::canLinkReturn($record, $gates['solution'] ?? [])) {
+            $gates['solution']['can_link_follow_up'] = true;
+        }
         return $assessment + [
             'task_id' => $task->id, 'project_id' => $task->project_id, 'goal' => $task->name,
             'state' => $state, 'revision' => (int) $record->revision, 'paused' => $record->paused,
@@ -97,7 +101,7 @@ class TaskReview
             'waiting_source' => $waiting ? $record->waiting_source : null,
             'review_at' => ($record->follow_up_due_at ?? $record->next_review_at)?->toISOString(),
             'next_step' => $next, 'follow_up' => $followUp, 'follow_up_version' => (int) $record->follow_up_version,
-            'permissions' => TaskFollowUp::permissions($record, $userId, $manager, $open && $role) + [
+            'permissions' => $permissions + [
                 'configure_gates' => $human && $manager, 'manage' => $human && $manager,
                 'sync_github' => $manager && !TaskAutomation::executionOnly() && !$record->paused
                     && $record->repository && $record->head_sha && $record->pull_number,
@@ -111,7 +115,8 @@ class TaskReview
         array $gates, array $assessment, ?array $report): ?array
     {
         if ($followUp && !$followUp['needs_reassignment']) {
-            return ['action' => $followUp['stale'] ? 'recheck_follow_up' : 'follow_up', 'owner_ids' => [$followUp['owner_id']]];
+            $recheck = $followUp['stale'] || ($followUp['proposal_changed'] ?? false);
+            return ['action' => $recheck ? 'recheck_follow_up' : 'follow_up', 'owner_ids' => [$followUp['owner_id']]];
         }
         // A pending proposal can still be reviewed while delivery is blocked.
         // Submission and revision, however, need the owner to clear the block first.
