@@ -208,6 +208,7 @@ export default {
     props: {
         task: {type: Object, required: true},
         readonly: {type: Boolean, default: false},
+        inlineDecision: Boolean,
         review: {type: Object, default: null},
         alert: {type: Object, default: null},
     },
@@ -513,7 +514,7 @@ export default {
                 this.loadedGates = data;
                 this.configureVisible = false;
                 this.decisionVisible = false;
-                $A.messageSuccess(msg);
+                if (action !== 'decide' || !this.inlineDecision) $A.messageSuccess(msg);
                 if (this.alert) return;
                 if (this.review) {
                     // Only a confirmed write can start the next-review flow. Keep evidence local to this form.

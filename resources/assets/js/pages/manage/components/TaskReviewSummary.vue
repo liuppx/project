@@ -11,7 +11,7 @@
         </header>
         <TaskFollowUp :review="review" :readonly="readonly" @on-update="$emit('on-update')"/>
         <p v-if="riskChanged && review.risk.reason">{{$L('风险调整依据')}} · {{review.risk.reason}}</p>
-        <TaskDeliveryGates v-if="prioritizeSolution" :task="task" :review="review"
+        <TaskDeliveryGates v-if="prioritizeSolution" :task="task" :review="review" :inline-decision="inlineDecision"
                            :readonly="readonly" @on-update="$emit('on-update', standalone ? $event : null)"/>
         <div v-if="review.repository" class="target">
             <a v-if="targetUrl" :href="targetUrl" target="_blank" rel="noopener noreferrer">{{review.repository}}<span v-if="review.pull_number"> · PR #{{review.pull_number}}</span></a>
@@ -35,7 +35,7 @@
         <TaskDeliveryTarget v-if="review.next_step?.action === 'link_target' && review.permissions.manage && review.report"
                             :key="[review.task_id, review.revision, review.report.run_id].join('-')"
                             :review="review" :readonly="readonly" @on-update="$emit('on-update')"/>
-        <TaskDeliveryGates v-if="!prioritizeSolution && Object.keys(review.gates).length" :task="task" :review="review"
+        <TaskDeliveryGates v-if="!prioritizeSolution && Object.keys(review.gates).length" :task="task" :review="review" :inline-decision="inlineDecision"
                            :readonly="readonly" @on-update="$emit('on-update', standalone ? $event : null)"/>
     </section>
 </template>
@@ -48,7 +48,7 @@ import TaskFollowUp from './TaskFollowUp.vue';
 export default {
     name: 'TaskReviewSummary',
     components: {TaskDeliveryGates, TaskDeliveryTarget, TaskEvidence, TaskFollowUp},
-    props: {review: {type: Object, required: true}, budget: Object, readonly: Boolean, standalone: Boolean},
+    props: {review: {type: Object, required: true}, budget: Object, readonly: Boolean, standalone: Boolean, inlineDecision: Boolean},
     computed: {
         task() { return {id: this.review.task_id, project_id: this.review.project_id, name: this.review.goal}; },
         prioritizeSolution() { return this.review.gates.solution && this.review.gates.solution.status !== 'approved'; },

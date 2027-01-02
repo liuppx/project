@@ -88,7 +88,7 @@
         </ul>
         <div>
             <Modal v-model="reviewVisible" :title="$L('审核摘要')" width="660" :mask-closable="false" footer-hide>
-                <div v-if="receipt" ref="continuation" class="review-continuation" tabindex="-1">
+                <div v-if="receipt" ref="continuation" class="review-continuation" :class="{returned: receipt.status === 'rejected'}" tabindex="-1">
                     <div aria-live="polite">
                         <strong>{{receipt.status === 'approved' ? $L('已通过 · (*)', reviewLabel(receipt.kind)) : $L('已退回 · (*)', reviewLabel(receipt.kind))}}</strong>
                         <p v-if="queueError" role="alert">{{queueError}}</p>
@@ -99,7 +99,7 @@
                             <p v-else-if="!queue.current_pending">{{$L('当前没有其他待审任务')}}</p>
                         </template>
                     </div>
-                    <Button v-if="queueError" size="small" :disabled="reviewLoading" @click="readQueue(false)">{{$L('重新读取')}}</Button>
+                    <Button v-if="queueError" size="small" :disabled="reviewLoading" @click="retryQueue">{{$L('重新读取')}}</Button>
                     <Button v-else-if="queue && queue.remaining" type="primary" :disabled="reviewLoading || queueBusy"
                             :loading="openingNext" @click="readQueue(true)">{{$L('审核下一项')}}</Button>
                     <Button v-else-if="queue && !queue.current_pending && !queueBusy" size="small" @click="reviewVisible = false">{{$L('返回工作台')}}</Button>
@@ -107,7 +107,7 @@
                 <p v-if="reviewLoading && !summary" role="status">{{$L('加载中')}}</p>
                 <Alert v-if="reviewError" type="error">{{reviewError}}</Alert>
                 <TaskReviewSummary v-if="summary" ref="summary" :key="summary.review.task_id" :review="summary.review" :budget="summary.budget"
-                                   standalone :readonly="reviewLoading || openingNext || !!reviewError" @on-update="afterReview"/>
+                                   standalone :inline-decision="queueAvailable" :readonly="reviewLoading || openingNext || !!reviewError" @on-update="afterReview"/>
                 <div class="summary-actions">
                     <Button size="small" :loading="reviewLoading" :disabled="openingNext" @click="refreshReview">{{$L('刷新')}}</Button>
                     <Button size="small" :disabled="openingNext" @click="openTask">{{$L('打开任务')}}</Button>
@@ -242,6 +242,10 @@ export default {
         refreshReview() {
             this.loadReview();
             if (this.receipt) this.readQueue(false);
+        },
+        retryQueue() {
+            this.readQueue(false);
+            this.focusReviewHeader();
         },
         focusReviewHeader() {
             this.$nextTick(() => {
@@ -409,10 +413,13 @@ h3 { margin-top: 14px; font-size: 14px; }
 .review-order { margin-top: 7px; font-size: 12px; line-height: 1.5; opacity: .82; }
 .review-continuation { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 10px 12px; margin-bottom: 12px; border-radius: 6px; background: rgba(40,133,101,.08); font-size: 13px; line-height: 1.55; }
 .review-continuation strong { color: #14664b; }
+.review-continuation.returned { background: rgba(198,106,41,.09); }
+.review-continuation.returned strong { color: #964318; }
 .review-continuation p { margin: 2px 0 0; overflow-wrap: anywhere; }
 .review-continuation [role="alert"] { color: #b43727; }
 .review-continuation:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 body.dark-mode-reverse .review-continuation strong { color: #70d1af; }
+body.dark-mode-reverse .review-continuation.returned strong { color: #ffb77e; }
 body.dark-mode-reverse .review-continuation [role="alert"] { color: #ffb77e; }
 @media (max-width: 540px) {
     .agent-workbench { padding: 12px 0 0; }
