@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {matchesProposal, previousReview, proposalChanges, proposalLines, proposalReady, proposalSummary, proposalText, proposalWaitLabel, solutionReference}
+import {decisionEvidence, hasSolutionReference, matchesProposal, previousReview, proposalChanges, proposalLines, proposalReady, proposalSummary, proposalText, proposalWaitLabel, solutionReference}
     from '../../resources/assets/js/pages/manage/components/proposalReview.mjs';
 
 test('round waits distinguish same-second decisions, revision delays and unknown history', () => {
@@ -26,6 +26,33 @@ function proposal(version, body) {
 
 const first = proposal('a'.repeat(16), '**推荐方案** 小流量上线\n\n**验收标准**\n- 无异常');
 const second = proposal('b'.repeat(16), '**推荐方案** 逐步上线\n\n**验收标准**\n- 无异常\n- 可回滚');
+
+test('show the approval opinion without modifying the version-bound audit record', () => {
+    const opinion = '已核对灰度范围\n\n回滚预案可执行';
+    const evidence = opinion + '\n\nsolution:aaaaaaaaaaaaaaaa';
+    const snapshot = {...first, proposal_version: 'c'.repeat(16)};
+    const record = Object.freeze({status: 'approved', evidence, proposal_snapshot: snapshot, proposal_version: snapshot.proposal_version});
+    assert.equal(decisionEvidence('solution', record), opinion);
+    assert.equal(decisionEvidence('solution', {...record, proposal_version: undefined}), opinion);
+    assert.equal(record.evidence, evidence);
+    assert.equal(hasSolutionReference(opinion), false);
+    assert.equal(hasSolutionReference(evidence), true);
+    for (const kind of ['deployment', 'acceptance']) assert.equal(decisionEvidence(kind, record), evidence);
+    for (const change of [
+        {status: 'rejected'}, {status: 'pending'}, {proposal_version: 'd'.repeat(16)}, {proposal_snapshot: null},
+        {proposal_snapshot: {...snapshot, source: 'structured'}}, {proposal_snapshot: {...snapshot, source: 'task_description'}},
+        {proposal_snapshot: {...snapshot, lifecycle_version: [first.lifecycle_version]}},
+        {proposal_snapshot: {...snapshot, lifecycle_version: second.lifecycle_version}},
+    ]) assert.equal(decisionEvidence('solution', {...record, ...change}), evidence);
+});
+
+test('preserve manual references and ambiguous or incomplete approval evidence verbatim', () => {
+    const ref = solutionReference(first);
+    for (const evidence of [null, '', ref, '\n\n' + ref, '见 ' + ref, '核对\n' + ref, '核对\n\n' + ref + '\n补充说明',
+        '核对\n\n' + solutionReference(second), '核对 ' + ref + '\n\n' + ref, '核对\n\n\n' + ref]) {
+        assert.equal(decisionEvidence('solution', {status: 'approved', proposal_snapshot: first, evidence}), evidence);
+    }
+});
 
 test('render the recommendation and hide only the matching transport fields', () => {
     assert.equal(proposalSummary(first), '小流量上线');

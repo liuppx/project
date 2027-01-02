@@ -29,15 +29,17 @@
                     </Alert>
                     <p v-else-if="!proposalReady(currentProposal)" role="status">{{$L('正在读取完整方案')}}</p>
                 </template>
-                <p v-if="row.gate.evidence && !historyFor(row.kind).some(item => item.revision === row.gate.revision && item.action === 'decision')" class="gate-evidence">{{row.gate.evidence}}</p>
-                <div v-if="row.gate.decided_by" class="gate-heading gate-hint-note">
-                    {{$L('确认记录')}}
-                    <UserAvatar :userid="row.gate.decided_by" :size="20" showName/>
-                    {{row.gate.decided_at}}
-                </div>
-                <div v-if="historyFor(row.kind).length" class="gate-timeline">
+                <template v-if="!row.hasDecision">
+                    <p v-if="row.gate.evidence" class="gate-evidence">{{decisionEvidence(row.kind, row.gate)}}</p>
+                    <div v-if="row.gate.decided_by" class="gate-heading gate-hint-note">
+                        {{$L('确认记录')}}
+                        <UserAvatar :userid="row.gate.decided_by" :size="20" showName/>
+                        {{row.gate.decided_at}}
+                    </div>
+                </template>
+                <div v-if="row.history.length" class="gate-timeline">
                     <strong>{{$L('评审时间线')}}</strong>
-                    <div v-for="item in historyFor(row.kind)" :key="item.id" class="timeline-item">
+                    <div v-for="item in row.history" :key="item.id" class="timeline-item">
                         <span class="timeline-dot" :class="item.action"></span>
                         <div class="timeline-content">
                             <div class="timeline-heading">
@@ -47,11 +49,11 @@
                             </div>
                             <div class="timeline-people">
                                 <span v-if="item.action === 'submitted'">{{$L('提交人')}} <UserAvatar :userid="item.actor_id" :size="18" showName/></span>
-                                <span v-if="item.reviewer_id">{{$L('确认人')}} <UserAvatar :userid="item.reviewer_id" :size="18" showName/></span>
+                                <span v-if="item.reviewer_id && (item.action !== 'decision' || item.reviewer_id !== item.decided_by)">{{$L('确认人')}} <UserAvatar :userid="item.reviewer_id" :size="18" showName/></span>
                                 <span v-if="item.action === 'decision' && item.decided_by">{{$L('决定人')}} <UserAvatar :userid="item.decided_by" :size="18" showName/></span>
                                 <span v-if="item.proposal_version" class="timeline-version">{{$L('方案版本')}} {{proposalVersion(item.proposal_snapshot)}}</span>
                             </div>
-                            <p v-if="item.evidence" class="timeline-evidence">{{item.evidence}}</p>
+                            <p v-if="item.evidence" class="timeline-evidence">{{decisionEvidence(row.kind, item)}}</p>
                             <p v-if="item.legacy" class="timeline-legacy">{{$L('该历史记录没有保存方案快照，无法还原当时的方案内容。')}}</p>
                             <Button v-if="item.proposal_snapshot" size="small" type="text" @click="openSnapshot(item.proposal_snapshot)">{{$L('查看该版本方案')}}</Button>
                         </div>
@@ -136,7 +138,7 @@
                 <FormItem :label="$L('结论与证据')">
                     <textarea v-model="decision.evidence" class="ivu-input" :aria-label="$L('结论与证据')" :rows="4" :maxlength="evidenceLimit"
                            :placeholder="decision.status === 'rejected' ? $L('说明需要补充什么，以及再次审核的条件') : $L('填写核验结果和依据')"></textarea>
-                    <p v-if="solutionReference">{{$L('通过时将自动附上方案标识 (*)', solutionReference)}}</p>
+                    <p v-if="solutionReference">{{$L('通过后，系统会自动关联本轮方案。')}}</p>
                     <p v-if="decision.evidence.length > evidenceLimit" role="alert">{{$L('请将依据缩短至 (*) 字以内', evidenceLimit)}}</p>
                     <p v-if="referenceConflict" role="alert">{{$L('请移除手填的方案标识，系统会自动关联本轮方案。')}}</p>
                 </FormItem>
@@ -189,7 +191,7 @@ import UserSelect from "../../../components/UserSelect.vue";
 import MarkdownIt from 'markdown-it';
 import TaskProposal from './TaskProposal.vue';
 import TaskProposalDocument from './TaskProposalDocument.vue';
-import {matchesProposal, previousReview, proposalReady, proposalText, proposalWaitLabel, solutionReference} from './proposalReview.mjs';
+import {decisionEvidence, hasSolutionReference, matchesProposal, previousReview, proposalReady, proposalText, proposalWaitLabel, solutionReference} from './proposalReview.mjs';
 
 // Review untrusted text without enabling chat actions, inline HTML or external images.
 const markdown = new MarkdownIt({html: false, breaks: true}).disable('image');
@@ -260,7 +262,12 @@ export default {
                 (this.configuration.kind !== 'solution' || (!!this.preview?.preview_id && !this.previewLoading));
         },
         rows() {
-            const rows = ['solution', 'deployment', 'acceptance'].filter(kind => this.gates[kind]).map(kind => ({kind, gate: this.gates[kind]}));
+            const rows = ['solution', 'deployment', 'acceptance'].filter(kind => this.gates[kind]).map(kind => {
+                const gate = this.gates[kind];
+                const history = this.gateHistory.filter(item => item.kind === kind);
+                const hasDecision = history.some(item => item.revision === gate.revision && item.action === 'decision');
+                return {kind, gate, history, hasDecision};
+            });
             const priority = row => row.gate.can_approve ? 0 : row.gate.status === 'rejected' ? 1 : 2;
             return rows.sort((a, b) => priority(a) - priority(b));
         },
@@ -279,7 +286,7 @@ export default {
         },
         evidenceLimit() { return this.solutionReference ? 10000 - this.solutionReference.length - 2 : 10000; },
         referenceConflict() {
-            return !!this.solutionReference && /\bsolution:[a-f0-9]{16}\b/.test(this.decision.evidence);
+            return !!this.solutionReference && hasSolutionReference(this.decision.evidence);
         },
         validDecision() {
             if (this.readonly || !proposalReady(this.decision.proposalSnapshot)) return false;
@@ -367,7 +374,7 @@ export default {
             }[code];
         },
         proposalVersion(snapshot) { return snapshot?.proposal_version?.slice(0, 12) || this.$L('版本未知'); },
-        historyFor(kind) { return this.gateHistory.filter(item => item.kind === kind); },
+        decisionEvidence,
         waitLabel(wait) { return proposalWaitLabel(wait, this.$L); },
         historyTitle(item) {
             if (item.action === 'submitted') return this.$L('已提交评审');
@@ -554,6 +561,7 @@ summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
 .timeline-heading time, .timeline-version { font-size: 12px; opacity: .7; }
 .timeline-wait { font-size: 12px; font-variant-numeric: tabular-nums; }
 .timeline-people { margin-top: 4px; font-size: 12px; }
+.timeline-people > span { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; }
 .timeline-evidence { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .timeline-legacy { margin: 4px 0; color: #82600f; font-size: 12px; }
 .snapshot-meta { font-size: 12px; opacity: .8; display: flex; flex-wrap: wrap; gap: 6px 16px; margin-bottom: 12px; }

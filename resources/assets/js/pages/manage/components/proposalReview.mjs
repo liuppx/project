@@ -1,8 +1,24 @@
 // Older project clients check the published lifecycle ID in the approval evidence.
 export function solutionReference(snapshot) {
     const version = snapshot?.lifecycle_version;
-    if (snapshot?.source !== 'lifecycle_message' || !/^[a-f0-9]{16}$/.test(version)) return '';
+    if (snapshot?.source !== 'lifecycle_message' || typeof version !== 'string' || !/^[a-f0-9]{16}$/.test(version)) return '';
     return 'solution:' + version;
+}
+
+export function hasSolutionReference(text) {
+    return /\bsolution:[a-f0-9]{16}\b/.test(text);
+}
+
+// Match only the suffix written by the approval form. Keep the audit record intact.
+export function decisionEvidence(kind, record) {
+    const {evidence, status, proposal_snapshot: snapshot, proposal_version: version} = record;
+    if (kind !== 'solution' || status !== 'approved' || typeof evidence !== 'string') return evidence;
+    const reference = solutionReference(snapshot);
+    if (!reference || (version && version !== snapshot.proposal_version)) return evidence;
+    const suffix = '\n\n' + reference;
+    if (!evidence.endsWith(suffix)) return evidence;
+    const opinion = evidence.slice(0, -suffix.length);
+    return opinion && opinion === opinion.trim() && !hasSolutionReference(opinion) ? opinion : evidence;
 }
 
 // Only hide the skill's own transport fields. Keep the original snapshot for the audit view.
