@@ -195,7 +195,23 @@ class TaskAutomationController extends AbstractController
         if (request()->attributes->has('automation_token') && $projectId < 1) {
             throw new ApiException('请指定项目');
         }
-        if (Request::input('view') === 'solution_waits') {
+        $view = Request::input('view');
+        if ($view === 'review_queue') {
+            TaskAutomation::requireHuman();
+            $current = Request::input('current_task_id');
+            $open = Request::input('open', 0);
+            if ((!is_int($current) && !is_string($current)) || !preg_match('/^[1-9][0-9]{0,15}$/D', (string) $current)
+                || !in_array($open, [0, 1, '0', '1'], true)) {
+                throw new ApiException('参数错误');
+            }
+            return Base::retSuccess('success', DB::transaction(fn () => TaskReviewWorkbench::reviewQueue(
+                (int) $user->userid, $projectId, (int) $current, (bool) $open)));
+        }
+        if ($view === 'daily') {
+            return Base::retSuccess('success', DB::transaction(fn () =>
+                TaskReviewWorkbench::daily((int) $user->userid, $projectId)));
+        }
+        if ($view === 'solution_waits') {
             return Base::retSuccess('success', DB::transaction(fn () =>
                 TaskReviewWorkbench::solutionWaits((int) $user->userid, $projectId)));
         }

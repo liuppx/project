@@ -515,8 +515,13 @@ export default {
                 this.decisionVisible = false;
                 $A.messageSuccess(msg);
                 if (this.alert) return;
-                await this.loadHistory();
-                this.$emit('on-update');
+                if (this.review) {
+                    // Only a confirmed write can start the next-review flow. Keep evidence local to this form.
+                    this.$emit('on-update', action === 'decide' ? {taskId, kind: payload.kind, status: payload.status} : null);
+                } else {
+                    await this.loadHistory();
+                    this.$emit('on-update');
+                }
             } catch ({msg}) {
                 if (this.task.id === taskId) {
                     if (action === 'save') this.preview = null;

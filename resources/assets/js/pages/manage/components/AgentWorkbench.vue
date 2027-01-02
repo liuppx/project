@@ -22,6 +22,9 @@
             <Radio label="waiting">{{$L('等待与异常')}}</Radio>
             <Radio label="all">{{$L('全部')}}</Radio>
         </RadioGroup>
+        <p v-if="queueAvailable && filter === 'review' && total > 1" class="review-order">
+            {{$L('优先处理复查逾期、待审方案和阻塞任务，同等条件下先看高风险和等待较久的任务。')}}
+        </p>
         <div v-if="showSolutionQueues" class="solution-queues" role="group" :aria-label="$L('方案待办')">
             <span>{{$L('方案待办')}}</span>
             <button type="button" :aria-pressed="filter === 'solution_mine' ? 'true' : 'false'" @click="selectFilter('solution_mine')">
@@ -85,13 +88,29 @@
         </ul>
         <div>
             <Modal v-model="reviewVisible" :title="$L('审核摘要')" width="660" :mask-closable="false" footer-hide>
+                <div v-if="receipt" ref="continuation" class="review-continuation" tabindex="-1">
+                    <div aria-live="polite">
+                        <strong>{{receipt.status === 'approved' ? $L('已通过 · (*)', reviewLabel(receipt.kind)) : $L('已退回 · (*)', reviewLabel(receipt.kind))}}</strong>
+                        <p v-if="queueError" role="alert">{{queueError}}</p>
+                        <p v-else-if="queueBusy">{{openingNext ? $L('正在打开下一项') : $L('正在核对待审任务')}}</p>
+                        <template v-else-if="queue">
+                            <p v-if="queue.current_pending">{{$L('本任务还有关卡待你审核')}}</p>
+                            <p v-if="queue.remaining">{{$L('另有 (*) 个任务待你审核', queue.remaining)}}</p>
+                            <p v-else-if="!queue.current_pending">{{$L('当前没有其他待审任务')}}</p>
+                        </template>
+                    </div>
+                    <Button v-if="queueError" size="small" :disabled="reviewLoading" @click="readQueue(false)">{{$L('重新读取')}}</Button>
+                    <Button v-else-if="queue && queue.remaining" type="primary" :disabled="reviewLoading || queueBusy"
+                            :loading="openingNext" @click="readQueue(true)">{{$L('审核下一项')}}</Button>
+                    <Button v-else-if="queue && !queue.current_pending && !queueBusy" size="small" @click="reviewVisible = false">{{$L('返回工作台')}}</Button>
+                </div>
                 <p v-if="reviewLoading && !summary" role="status">{{$L('加载中')}}</p>
                 <Alert v-if="reviewError" type="error">{{reviewError}}</Alert>
-                <TaskReviewSummary v-if="summary" :key="summary.review.task_id" :review="summary.review" :budget="summary.budget"
-                                   standalone :readonly="reviewLoading || !!reviewError" @on-update="afterReview"/>
+                <TaskReviewSummary v-if="summary" ref="summary" :key="summary.review.task_id" :review="summary.review" :budget="summary.budget"
+                                   standalone :readonly="reviewLoading || openingNext || !!reviewError" @on-update="afterReview"/>
                 <div class="summary-actions">
-                    <Button size="small" :loading="reviewLoading" @click="loadReview">{{$L('刷新')}}</Button>
-                    <Button size="small" @click="openTask">{{$L('打开任务')}}</Button>
+                    <Button size="small" :loading="reviewLoading" :disabled="openingNext" @click="refreshReview">{{$L('刷新')}}</Button>
+                    <Button size="small" :disabled="openingNext" @click="openTask">{{$L('打开任务')}}</Button>
                 </div>
             </Modal>
         </div>
@@ -110,6 +129,7 @@ import ProjectAutomation from './ProjectAutomation.vue';
 import TaskReviewSummary from './TaskReviewSummary.vue';
 import TaskSolutionWaits from './TaskSolutionWaits.vue';
 import {solutionAction} from './solutionWaits.mjs';
+import {isDecisionReceipt, validReviewQueue} from './reviewQueue.mjs';
 export default {
     components: {ProjectAutomation, TaskReviewSummary, TaskSolutionWaits},
     data() {
@@ -119,12 +139,13 @@ export default {
             selectedTask: 0, reviewVisible: false, reviewLoading: false, reviewError: '', reviewSequence: 0,
             summary: null, serverTime: null, clockOffset: 0, solutionCounts: null,
             waitsAvailable: false, showWaits: false,
+            queueAvailable: false, receipt: null, queue: null, queueBusy: false, openingNext: false, queueError: '', queueSequence: 0,
         };
     },
     mounted() { this.startClock(); this.load(); },
     activated() { this.startClock(); this.refresh(); },
     deactivated() { this.stopClock(); },
-    beforeDestroy() { this.stopClock(); },
+    beforeDestroy() { this.stopClock(); this.reviewSequence++; this.queueSequence++; },
     computed: {
         visible() { return this.total > 0 || this.versions.length > 0 || Boolean(this.error) || this.filterTouched || this.reviewVisible; },
         userId() { return Number(this.$store.state.userId); },
@@ -138,6 +159,8 @@ export default {
             this.reviewSequence++;
             this.summary = this.solutionCounts = null;
             this.waitsAvailable = this.showWaits = false;
+            this.queueAvailable = false;
+            this.clearQueue();
             this.reviewVisible = this.configVisible = this.filterTouched = false;
             this.filter = 'auto';
             this.items = [];
@@ -150,6 +173,7 @@ export default {
         reviewVisible(value) {
             if (!value) {
                 this.reviewSequence++;
+                this.clearQueue();
                 this.summary = null;
             }
         },
@@ -176,6 +200,7 @@ export default {
         },
         localTime(value) { return $A.newDateString(new Date(value), 'YYYY-MM-DD HH:mm'); },
         openReview(taskId) {
+            this.clearQueue();
             this.selectedTask = taskId;
             this.reviewVisible = true;
             this.summary = null;
@@ -208,9 +233,64 @@ export default {
                 if (sequence === this.reviewSequence) this.reviewLoading = false;
             }
         },
-        afterReview() {
+        clearQueue() {
+            this.queueSequence++;
+            this.receipt = this.queue = null;
+            this.queueError = '';
+            this.queueBusy = this.openingNext = false;
+        },
+        refreshReview() {
             this.loadReview();
+            if (this.receipt) this.readQueue(false);
+        },
+        afterReview(decision) {
+            if (!this.reviewVisible || (decision && decision.taskId !== this.selectedTask)) return;
+            this.clearQueue();
+            if (this.queueAvailable && isDecisionReceipt(decision, this.selectedTask)) {
+                this.receipt = decision;
+                this.$nextTick(() => this.$refs.continuation?.focus());
+            }
+            this.refreshReview();
             this.refresh();
+        },
+        async readQueue(open) {
+            if (!this.receipt || (open && (this.queueBusy || this.reviewLoading))) return;
+            const taskId = this.selectedTask;
+            const userId = this.userId;
+            const sequence = ++this.queueSequence;
+            const current = () => sequence === this.queueSequence && this.reviewVisible
+                && taskId === this.selectedTask && userId === this.userId;
+            this.queueBusy = true;
+            this.openingNext = open;
+            this.queueError = '';
+            try {
+                const {data} = await this.$store.dispatch('call', {
+                    url: 'project/execution/workbench', data: {view: 'review_queue', current_task_id: taskId, open: open ? 1 : 0},
+                });
+                if (!current()) return;
+                if (!validReviewQueue(data, taskId, userId, open)) {
+                    this.queueError = this.$L('无法核对待审队列，请重新读取');
+                    return;
+                }
+                this.queue = data;
+                if (!open) return;
+                this.load(true);
+                if (!data.next) return;
+                this.reviewSequence++;
+                this.clearQueue();
+                this.reviewError = '';
+                this.selectedTask = data.next.review.task_id;
+                this.summary = data.next;
+                this.$nextTick(() => {
+                    const title = this.$refs.summary?.$el.querySelector('h3');
+                    title?.focus({preventScroll: true});
+                    title?.scrollIntoView({block: 'start'});
+                });
+            } catch (error) {
+                if (current()) this.queueError = error?.msg || this.$L('无法核对待审队列，请重新读取');
+            } finally {
+                if (current()) this.queueBusy = this.openingNext = false;
+            }
         },
         refresh() {
             this.load(true);
@@ -252,6 +332,7 @@ export default {
                 if (current()) {
                     this.items = data.items;
                     this.solutionCounts = data.solution_counts || null;
+                    this.queueAvailable = data.review_queue_available === true;
                     this.waitsAvailable = data.solution_waits_available === true;
                     if (!this.waitsAvailable) this.showWaits = false;
                     this.serverTime = Date.parse(data.server_time) || Date.now();
@@ -319,6 +400,14 @@ li p { margin: 4px 0; overflow-wrap: anywhere; white-space: pre-wrap; display: -
 .follow-note p { min-width: 120px; flex: 1; }
 h3 { margin-top: 14px; font-size: 14px; }
 .summary-actions { justify-content: flex-end; border-top: 1px solid rgba(128,128,128,.2); padding-top: 12px; }
+.review-order { margin-top: 7px; font-size: 12px; line-height: 1.5; opacity: .82; }
+.review-continuation { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 10px 12px; margin-bottom: 12px; border-radius: 6px; background: rgba(40,133,101,.08); font-size: 13px; line-height: 1.55; }
+.review-continuation strong { color: #14664b; }
+.review-continuation p { margin: 2px 0 0; overflow-wrap: anywhere; }
+.review-continuation [role="alert"] { color: #b43727; }
+.review-continuation:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+body.dark-mode-reverse .review-continuation strong { color: #70d1af; }
+body.dark-mode-reverse .review-continuation [role="alert"] { color: #ffb77e; }
 @media (max-width: 540px) {
     .agent-workbench { padding: 12px 0 0; }
     header { flex-wrap: wrap; gap: 6px; }

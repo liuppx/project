@@ -1,6 +1,6 @@
 <template>
     <section class="task-review-summary">
-        <h3 v-if="standalone">#{{review.task_id}} {{review.goal}}</h3>
+        <h3 v-if="standalone" tabindex="-1">#{{review.task_id}} {{review.goal}}</h3>
         <header>
             <strong :class="{'risk-high': review.risk.level === 'high'}">
                 <template v-if="riskChanged">{{riskName(review.risk.previous)}} → </template>{{riskName(review.risk.level)}}
@@ -12,7 +12,7 @@
         <TaskFollowUp :review="review" :readonly="readonly" @on-update="$emit('on-update')"/>
         <p v-if="riskChanged && review.risk.reason">{{$L('风险调整依据')}} · {{review.risk.reason}}</p>
         <TaskDeliveryGates v-if="prioritizeSolution" :task="task" :review="review"
-                           :readonly="readonly" @on-update="$emit('on-update')"/>
+                           :readonly="readonly" @on-update="$emit('on-update', standalone ? $event : null)"/>
         <div v-if="review.repository" class="target">
             <a v-if="targetUrl" :href="targetUrl" target="_blank" rel="noopener noreferrer">{{review.repository}}<span v-if="review.pull_number"> · PR #{{review.pull_number}}</span></a>
             <span v-else>{{review.repository}}</span>
@@ -36,7 +36,7 @@
                             :key="[review.task_id, review.revision, review.report.run_id].join('-')"
                             :review="review" :readonly="readonly" @on-update="$emit('on-update')"/>
         <TaskDeliveryGates v-if="!prioritizeSolution && Object.keys(review.gates).length" :task="task" :review="review"
-                           :readonly="readonly" @on-update="$emit('on-update')"/>
+                           :readonly="readonly" @on-update="$emit('on-update', standalone ? $event : null)"/>
     </section>
 </template>
 <script>

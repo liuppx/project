@@ -55,6 +55,159 @@ class TaskReviewTest extends TestCase
         return (new TaskAutomationController)->workbench()['data'];
     }
 
+    private function queueView(int $user, array $options = [], int $project = 0): array
+    {
+        RequestContext::save('auth', User::fillInstance(['userid' => $user]));
+        request()->replace($options + ['view' => 'daily', 'project_id' => $project]);
+        return (new TaskAutomationController)->workbench()['data'];
+    }
+
+    private function anotherTask(int $id): ProjectTask
+    {
+        DB::table('project_tasks')->insert(['id' => $id, 'name' => '任务' . $id]);
+        DB::table('project_task_users')->insert(['task_id' => $id, 'userid' => 2]);
+        $task = ProjectTask::findOrFail($id);
+        TaskAutomation::initialize($task);
+        return $task->fresh();
+    }
+
+    public function test_next_review_reselects_after_reassignment_and_skips_current_paused_and_hidden_tasks(): void
+    {
+        $this->freezeSecond();
+        $current = $this->task();
+        $first = $this->anotherTask(2);
+        $second = $this->anotherTask(3);
+        foreach ([$current, $first, $second] as $task) {
+            TaskDeliveryGate::configure($task, 2, 'solution', 3, 0);
+            $this->travel(1)->minute();
+        }
+        $options = ['view' => 'review_queue', 'current_task_id' => 1];
+        $open = ['open' => '1'] + $options;
+        $this->assertTrue($this->workbench(3, 'review')['review_queue_available']);
+        $queue = $this->queueView(3, $options);
+        $this->assertTrue($queue['current_pending']);
+        $this->assertSame(2, $queue['remaining']);
+        $this->assertNull($queue['next']);
+        $this->assertSame(2, $this->queueView(3, $open)['next']['review']['task_id']);
+        TaskDeliveryGate::decide($current, 3, 'solution', 1, 'approved', '仅供本次审批');
+        TaskDeliveryGate::configure($first, 2, 'solution', 1, 1);
+        $queue = $this->queueView(3, $open);
+        $this->assertFalse($queue['current_pending']);
+        $this->assertSame(1, $queue['remaining']);
+        $this->assertSame(3, $queue['next']['review']['task_id']);
+        $this->assertTrue($queue['next']['review']['gates']['solution']['can_approve']);
+        $this->assertSame('pending', $second->fresh()->delivery_gates['solution']['status']);
+        $this->assertStringNotContainsString('仅供本次审批', json_encode($queue, JSON_UNESCAPED_UNICODE));
+        DB::table('project_task_automations')->where('task_id', 3)->update(['paused' => true]);
+        $this->assertSame(0, $this->queueView(3, $open)['remaining']);
+        DB::table('project_task_automations')->where('task_id', 3)->update(['paused' => false]);
+        DB::table('project_tasks')->where('id', 3)->update(['visibility' => 3]);
+        $this->assertNull($this->queueView(3, $open)['next']);
+        $this->assertSame(0, $this->queueView(3)['reviews']['total']);
+        $this->assertSame(1, ProjectLifecycleEvent::where('kind', 'gate.decided')->count());
+        DB::table('project_users')->where('userid', 3)->delete();
+        $this->denied(fn () => $this->queueView(3, $open, 1), '不在成员列表');
+    }
+
+    public function test_daily_shows_personal_follow_ups_and_owned_blocks_without_materials_or_other_peoples_notes(): void
+    {
+        $this->freezeSecond();
+        $task = $this->task();
+        $second = $this->anotherTask(2);
+        TaskDeliveryGate::configure($task, 2, 'solution', 3, 0);
+        TaskFollowUp::change($task, 2, 1, 0, $this->followUp());
+        DB::table('project_flow_items')->where('id', 1)->update(['workflow_key' => 'blocked']);
+        $this->travel(2)->hours();
+        $owner = $this->queueView(2);
+        $this->assertSame(0, $owner['follow_ups']['total']);
+        $this->assertSame(2, $owner['blocked']['total']);
+        $this->assertSame(0, $owner['reviews']['total']);
+        $reviewer = $this->queueView(3, [], 1);
+        $this->assertSame('daily', $reviewer['view']);
+        $this->assertSame(1, $reviewer['project_id']);
+        $this->assertSame(0, $reviewer['blocked']['total']);
+        $this->assertSame(1, $reviewer['follow_ups']['total']);
+        $this->assertTrue($reviewer['follow_ups']['items'][0]['overdue']);
+        $this->assertSame(['solution'], $reviewer['reviews']['items'][0]['reviews']);
+        foreach (['等待测试环境', '核验部署', 'follow_up_owner_id', 'evidence', 'proposal_snapshot', 'identity'] as $text) {
+            $this->assertStringNotContainsString($text, json_encode($reviewer, JSON_UNESCAPED_UNICODE));
+        }
+        $this->assertSame(1, $this->queueView(3, ['view' => 'review_queue', 'current_task_id' => 2])['remaining']);
+        DB::table('project_tasks')->where('id', $second->id)->update(['complete_at' => now()]);
+        $this->assertSame(1, $this->queueView(2)['blocked']['total']);
+        DB::table('project_users')->where('userid', 3)->delete();
+        $this->assertSame(0, $this->queueView(3)['follow_ups']['total']);
+        $this->denied(fn () => $this->queueView(3, [], 1), '不在成员列表');
+    }
+
+    public function test_daily_hands_an_unowned_block_to_the_project_owner_only_while_it_is_visible_and_open(): void
+    {
+        $this->task();
+        DB::table('project_flow_items')->where('id', 1)->update(['workflow_key' => 'blocked']);
+        $blocks = fn (int $user) => array_column($this->queueView($user)['blocked']['items'], 'task_id');
+        $this->assertSame([], $blocks(1));
+        $this->assertSame([1], $blocks(2));
+        DB::table('project_users')->where('userid', 2)->delete();
+        $this->assertSame([1], $blocks(1));
+        $this->assertSame([], $blocks(2));
+        $this->assertSame([], $blocks(3));
+        DB::table('project_task_users')->insert(['task_id' => 1, 'userid' => 3]);
+        $this->assertSame([], $blocks(1));
+        $this->assertSame([1], $blocks(3));
+        DB::table('projects')->where('id', 1)->update(['archived_at' => now()]);
+        $this->assertSame([], $blocks(3));
+    }
+
+    public function test_review_priority_blocks_first_then_risk_and_keeps_multiple_gates_on_one_task(): void
+    {
+        $this->freezeSecond();
+        $first = $this->task();
+        $second = $this->anotherTask(2);
+        foreach ([$first, $second] as $task) {
+            DB::table('project_task_automations')->where('task_id', $task->id)->update(['head_sha' => str_repeat('a', 40)]);
+            TaskDeliveryGate::configure($task, 2, 'deployment', 3, 0);
+        }
+        DB::table('project_task_automations')->where('task_id', 2)->update(['risk_level' => 'high']);
+        $order = fn () => array_column($this->queueView(3)['reviews']['items'], 'task_id');
+        $this->assertSame([2, 1], $order());
+        DB::table('project_flow_items')->where('id', 2)->update(['workflow_key' => 'blocked']);
+        DB::table('project_tasks')->where('id', 1)->update(['flow_item_id' => 2]);
+        $this->assertSame([1, 2], $order());
+        DB::table('project_task_automations')->where('task_id', 2)->update(['next_review_at' => now()->subMinute()]);
+        $this->assertSame([2, 1], $order());
+        DB::table('project_task_automations')->where('task_id', 2)->update(['next_review_at' => null]);
+        DB::table('project_tasks')->where('id', 1)->update(['flow_item_id' => 1]);
+        TaskDeliveryGate::configure($first, 2, 'solution', 3, 0);
+        $this->assertSame([1, 2], $order());
+        $this->assertSame(['solution', 'deployment'], $this->queueView(3)['reviews']['items'][0]['reviews']);
+        $this->assertSame([1, 2], $this->workbench(3, 'review')['items']->pluck('task.id')->all());
+        $options = ['view' => 'review_queue', 'current_task_id' => 1, 'open' => 1];
+        TaskDeliveryGate::decide($first, 3, 'solution', 1, 'approved', '已通过第一项');
+        $next = $this->queueView(3, $options);
+        $this->assertTrue($next['current_pending']);
+        $this->assertSame(1, $next['remaining']);
+        $this->assertSame(2, $next['next']['review']['task_id']);
+        DB::table('project_task_delivery_gates')->where('task_id', 2)->where('kind', 'deployment')->update(['revision' => 9]);
+        $this->assertSame([1], $order());
+        $this->assertNull($this->queueView(3, $options)['next']);
+        DB::table('project_task_automations')->where('task_id', 1)->update(['head_sha' => null]);
+        $this->assertSame([], $order());
+    }
+
+    public function test_queue_is_human_only_and_token_daily_is_scoped(): void
+    {
+        $task = $this->task();
+        TaskDeliveryGate::configure($task, 2, 'solution', 2, 0);
+        $view = ['view' => 'review_queue'];
+        foreach ([[], ['current_task_id' => 0], ['current_task_id' => '2x'], ['current_task_id' => 1, 'open' => 'yes']] as $params) {
+            $this->denied(fn () => $this->queueView(2, $view + $params), '参数错误');
+        }
+        request()->attributes->set('automation_token', AutomationToken::fillInstance(['id' => 8, 'userid' => 2, 'project_ids' => [1]]));
+        $this->denied(fn () => $this->queueView(2), '请指定项目');
+        $this->assertSame(1, $this->queueView(2, [], 1)['reviews']['total']);
+        $this->denied(fn () => $this->queueView(2, $view + ['current_task_id' => 1, 'open' => 1], 1), '实际审核人');
+    }
+
     public function test_waits_separate_current_handoffs_from_closed_rounds_without_copying_materials(): void
     {
         $this->freezeSecond();
@@ -518,6 +671,17 @@ class TaskReviewTest extends TestCase
         $second = $this->workbench(2, 'review', 2);
         $this->assertCount(2, $second['items']);
         $this->assertCount(52, collect($first['items'])->concat($second['items'])->pluck('task.id')->unique());
+        DB::enableQueryLog();
+        $daily = $this->queueView(2);
+        $this->assertLessThanOrEqual(6, count(DB::getQueryLog()));
+        DB::disableQueryLog();
+        DB::flushQueryLog();
+        $this->assertSame(52, $daily['reviews']['total']);
+        $this->assertSame(5, $daily['limit']);
+        $this->assertSame(collect($first['items'])->pluck('task.id')->take(5)->all(), array_column($daily['reviews']['items'], 'task_id'));
+        $live = $this->queueView(2, ['view' => 'review_queue', 'current_task_id' => 52, 'open' => 1]);
+        $this->assertSame(51, $live['remaining']);
+        $this->assertSame(51, $live['next']['review']['task_id']);
 
         TaskDeliveryGate::configure($task, 2, 'solution', 3, 1);
         DB::table('project_task_delivery_gates')->where('kind', 'solution')->where('task_id', 1)

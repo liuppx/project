@@ -24,6 +24,18 @@ class TaskReviewWorkbench
         return TaskSolutionWaits::overview(self::scope($userId, $projectId), $projectId, now());
     }
 
+    public static function reviewQueue(int $userId, int $projectId, int $currentId, bool $open): array
+    {
+        $reviews = self::personalReviews(self::visibleTasks($userId, $projectId), $userId, $projectId);
+        return TaskReviewQueue::next($reviews, $userId, $projectId, $currentId, $open);
+    }
+
+    public static function daily(int $userId, int $projectId): array
+    {
+        $base = self::visibleTasks($userId, $projectId);
+        return TaskReviewQueue::daily($base, self::personalReviews(clone $base, $userId, $projectId), $userId, $projectId);
+    }
+
     public static function page(int $userId, int $projectId, string $filter, int $page): array
     {
         $queue = TaskSolutionInbox::FILTERS[$filter] ?? null;
@@ -96,7 +108,7 @@ class TaskReviewWorkbench
             ];
         });
         return ['versions' => ProjectAutomation::pendingReviews($userId, $projectId), 'items' => $items->filter()->values(),
-            'solution_counts' => $counts, 'solution_waits_available' => true,
+            'solution_counts' => $counts, 'solution_waits_available' => true, 'review_queue_available' => true,
             'total' => $total, 'page' => $page, 'last_page' => $lastPage,
             'filter' => $filter, 'server_time' => $now->toISOString()];
     }
@@ -152,38 +164,69 @@ class TaskReviewWorkbench
 
     private static function currentGate(Builder|Query $gate): void
     {
-        $gate->where(fn ($q) => $q->where('kind', '!=', 'acceptance')->orWhereNotIn('task_id', self::staleTasks(true)))
-            ->where(fn ($q) => $q->where('kind', '!=', 'solution')->orWhereExists(TaskSolutionInbox::reviewable()));
+        $gate->where('status', 'pending')
+            ->where(fn ($q) => $q->where('kind', '!=', 'acceptance')->orWhereNotIn('task_id', self::staleTasks(true)))
+            ->where(fn ($q) => $q->where(fn ($solution) => $solution->where('kind', 'solution')
+                ->whereExists(TaskSolutionInbox::reviewable()))->orWhereExists(TaskReviewQueue::currentDeliveryGate()));
     }
 
-    private static function scope(int $userId, int $projectId): Builder
+    /** Queue and daily reads apply their own assignment filters, including ownerless blocked tasks. */
+    private static function visibleTasks(int $userId, int $projectId): Builder
+    {
+        return self::openTasks($userId, $projectId)
+            ->whereIn('project_tasks.id', ProjectTask::matchesTaskDetailVisibility($userId)->select('project_tasks.id'));
+    }
+
+    private static function personalReviews(Builder $base, int $userId, int $projectId): Builder
+    {
+        $base->joinSub(self::assignments($userId, $projectId), 'assigned', 'assigned.task_id', '=', 'project_task_automations.task_id');
+        return self::filter($base, 'review');
+    }
+
+    private static function openTasks(int $userId, int $projectId): Builder
     {
         if ($projectId) {
             Project::userProject($projectId);
         }
+        return ProjectTaskAutomation::query()
+            ->join('project_tasks', 'project_tasks.id', '=', 'project_task_automations.task_id')
+            ->leftJoin('project_flow_items as flow', 'flow.id', '=', 'project_tasks.flow_item_id')
+            ->whereNull('project_tasks.deleted_at')->whereNull('project_tasks.complete_at')->whereNull('project_tasks.archived_at')
+            ->whereColumn('project_tasks.project_id', 'project_task_automations.project_id')
+            ->whereIn('project_tasks.project_id', Project::whereNull('archived_at')->select('id'))
+            ->whereIn('project_tasks.project_id', DB::table('project_users')->where('userid', $userId)->select('project_id'))
+            ->when($projectId, fn ($query) => $query->where('project_tasks.project_id', $projectId));
+    }
+
+    private static function assignments(int $userId, int $projectId): Query
+    {
         // One aggregate row per task, even when multiple gates are assigned to the same reviewer.
-        $assigned = DB::table('project_task_delivery_gates')->select('task_id')
-            ->selectRaw('MIN(updated_at) as since')->where('reviewer_id', $userId)->where('actionable', true)
+        return DB::table('project_task_delivery_gates')->select('task_id')
+            ->selectRaw('MIN(updated_at) as since')
+            ->selectRaw("MAX(CASE WHEN kind = 'solution' THEN 1 ELSE 0 END) AS solution")
+            ->selectRaw("MAX(CASE WHEN kind = 'deployment' THEN 1 ELSE 0 END) AS deployment")
+            ->selectRaw("MAX(CASE WHEN kind = 'acceptance' THEN 1 ELSE 0 END) AS acceptance")
+            ->where('reviewer_id', $userId)->where('actionable', true)
+            ->when($projectId, fn ($query) => $query->where('project_id', $projectId))
             ->where(self::currentGate(...))
             ->whereIn('project_id', DB::table('project_users')->where('userid', $userId)->select('project_id'))->groupBy('task_id');
+    }
+
+    private static function scope(int $userId, int $projectId): Builder
+    {
+        $assigned = self::assignments($userId, $projectId);
         $returned = DB::table('project_task_delivery_gates')->select('task_id')
             ->selectRaw('MIN(updated_at) as since')->where('status', 'rejected')->groupBy('task_id');
         $latest = DB::table('project_agent_runs as latest_run')->selectRaw('MAX(id)')
             ->whereColumn('latest_run.task_id', 'project_task_automations.task_id')
             ->whereColumn('latest_run.task_revision', 'project_task_automations.revision');
-        $query = ProjectTaskAutomation::query()
-            ->join('project_tasks', 'project_tasks.id', '=', 'project_task_automations.task_id')
-            ->leftJoin('project_flow_items as flow', 'flow.id', '=', 'project_tasks.flow_item_id')
+        return self::openTasks($userId, $projectId)
             ->leftJoin('project_evidence_syncs as verification', fn ($join) => $join
                 ->on('verification.task_id', '=', 'project_task_automations.task_id')->whereNotNull('project_task_automations.head_sha'))
             ->leftJoinSub($assigned, 'assigned', 'assigned.task_id', '=', 'project_task_automations.task_id')
             ->leftJoinSub($returned, 'returned', 'returned.task_id', '=', 'project_task_automations.task_id')
             ->leftJoinSub(TaskSolutionInbox::assignments($userId, $projectId), 'solution', 'solution.task_id', '=', 'project_task_automations.task_id')
             ->leftJoin('project_agent_runs as run', fn ($join) => $join->where('run.id', '=', $latest))
-            ->whereNull('project_tasks.deleted_at')->whereNull('project_tasks.complete_at')->whereNull('project_tasks.archived_at')
-            ->whereColumn('project_tasks.project_id', 'project_task_automations.project_id')
-            ->whereIn('project_tasks.project_id', Project::whereNull('archived_at')->select('id'))
-            ->whereIn('project_tasks.project_id', DB::table('project_users')->where('userid', $userId)->select('project_id'))
             ->where(function ($scope) use ($userId) {
                 $scope->whereIn('project_tasks.id', ProjectTask::authData($userId)->select('project_tasks.id'))
                     ->orWhere(function ($assigned) use ($userId) {
@@ -193,10 +236,6 @@ class TaskReviewWorkbench
                             ->whereIn('project_tasks.id', ProjectTask::matchesTaskDetailVisibility($userId)->select('project_tasks.id'));
                     });
             });
-        if ($projectId) {
-            $query->where('project_tasks.project_id', $projectId);
-        }
-        return $query;
     }
 
     private static function departedReviewer(): Query
@@ -247,7 +286,8 @@ class TaskReviewWorkbench
     private static function filter(Builder $query, string $filter): Builder
     {
         return match ($filter) {
-            'review' => $query->whereNotNull('assigned.task_id'),
+            'review' => $query->whereNotNull('assigned.task_id')->where('paused', false)
+                ->where(fn ($flow) => $flow->whereNull('flow.workflow_key')->orWhereNotIn('flow.workflow_key', TaskSolutionInbox::CLOSED)),
             'running' => $query->where('paused', false)->whereIn('run.status', ['queued', 'running'])->where('run.expires_at', '>', now()),
             'waiting' => $query->where(function ($waiting) {
                 $waiting->whereNotNull('follow_up_owner_id')->orWhereNotNull('returned.task_id')
@@ -286,7 +326,10 @@ class TaskReviewWorkbench
         }
         $since = implode(', ', array_map($grammar->wrap(...), $columns));
         $query->selectRaw(($filter === 'review' ? $since : "COALESCE($since)") . ' as waiting_since');
-        if (in_array($filter, ['waiting', 'review'], true)) {
+        if ($filter === 'review') {
+            return TaskReviewQueue::prioritize($query, now());
+        }
+        if ($filter === 'waiting') {
             $returned = $grammar->wrap('returned.task_id');
             $flow = $grammar->wrap('flow.workflow_key');
             $query->orderByRaw('CASE WHEN COALESCE(follow_up_due_at, next_review_at) <= ? THEN 0 ELSE 1 END', [now()])
