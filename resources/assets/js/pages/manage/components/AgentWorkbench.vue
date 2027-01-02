@@ -243,12 +243,22 @@ export default {
             this.loadReview();
             if (this.receipt) this.readQueue(false);
         },
+        focusReviewHeader() {
+            this.$nextTick(() => {
+                if (!this.reviewVisible) return;
+                const header = this.$refs.continuation || this.$refs.summary?.$el.querySelector('h3');
+                // The same modal may still be scrolled down to the previous decision button.
+                const wrap = header?.closest('.ivu-modal-wrap');
+                if (wrap) wrap.scrollTop = 0;
+                header?.focus({preventScroll: true});
+            });
+        },
         afterReview(decision) {
             if (!this.reviewVisible || (decision && decision.taskId !== this.selectedTask)) return;
             this.clearQueue();
             if (this.queueAvailable && isDecisionReceipt(decision, this.selectedTask)) {
                 this.receipt = decision;
-                this.$nextTick(() => this.$refs.continuation?.focus());
+                this.focusReviewHeader();
             }
             this.refreshReview();
             this.refresh();
@@ -281,11 +291,7 @@ export default {
                 this.reviewError = '';
                 this.selectedTask = data.next.review.task_id;
                 this.summary = data.next;
-                this.$nextTick(() => {
-                    const title = this.$refs.summary?.$el.querySelector('h3');
-                    title?.focus({preventScroll: true});
-                    title?.scrollIntoView({block: 'start'});
-                });
+                this.focusReviewHeader();
             } catch (error) {
                 if (current()) this.queueError = error?.msg || this.$L('无法核对待审队列，请重新读取');
             } finally {
